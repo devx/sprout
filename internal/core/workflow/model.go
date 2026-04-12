@@ -7,7 +7,11 @@ type Type string
 const (
 	TypeCommission Type = "commission"
 	TypeProvision  Type = "provision"
+	TypeImage      Type = "image"
+	TypePowerOn    Type = "power-on"
+	TypePowerOff   Type = "power-off"
 	TypePowerCycle Type = "power-cycle"
+	TypeBootSource Type = "boot-source"
 	TypeRelease    Type = "release"
 	TypeDay2       Type = "day2"
 )

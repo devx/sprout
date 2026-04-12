@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -101,6 +102,8 @@ type StartWorkflowInput struct {
 	Reason      string
 	ImageRef    string
 	ProfileRef  string
+	BootSource  machine.BootSource
+	MediaURL    string
 	RequestedBy string
 }
 
@@ -446,6 +449,9 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 	if err != nil {
 		return workflow.Run{}, fmt.Errorf("get site: %w", err)
 	}
+	if err := validateBMCWorkflow(host, input); err != nil {
+		return workflow.Run{}, err
+	}
 	if err := s.ensureCapableAgent(ctx, siteRecord.ID, input.Type); err != nil {
 		return workflow.Run{}, err
 	}
@@ -484,6 +490,8 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 			"reason":     input.Reason,
 			"imageRef":   input.ImageRef,
 			"profileRef": input.ProfileRef,
+			"bootSource": string(input.BootSource),
+			"mediaUrl":   input.MediaURL,
 		},
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -840,11 +848,13 @@ func desiredStateForWorkflow(current machine.State, kind workflow.Type) (machine
 		}
 		return machine.StateCommissioning, nil
 	case workflow.TypeProvision:
+		fallthrough
+	case workflow.TypeImage:
 		if err := machine.Transition(current, machine.StateProvisioning); err != nil {
 			return "", err
 		}
 		return machine.StateProvisioning, nil
-	case workflow.TypePowerCycle:
+	case workflow.TypePowerOn, workflow.TypePowerOff, workflow.TypePowerCycle, workflow.TypeBootSource:
 		return current, nil
 	case workflow.TypeRelease:
 		if err := machine.Transition(current, machine.StateReleasing); err != nil {
@@ -910,6 +920,64 @@ func (s *Service) resolveProvisioningResources(ctx context.Context, imageRef, pr
 		return nil, nil, nil, fmt.Errorf("unknown artifact %q", image.ArtifactRef)
 	}
 	return &image, &profile, &artifact, nil
+}
+
+func validateBMCWorkflow(host machine.Machine, input StartWorkflowInput) error {
+	switch input.Type {
+	case workflow.TypePowerOn, workflow.TypePowerOff, workflow.TypePowerCycle:
+		return requireBMCCapabilities(host, "power-control")
+	case workflow.TypeBootSource:
+		if input.BootSource == "" {
+			return fmt.Errorf("boot source is required")
+		}
+		if !validBootSource(input.BootSource) {
+			return fmt.Errorf("unsupported boot source %q", input.BootSource)
+		}
+		return requireBMCCapabilities(host, "boot-source")
+	case workflow.TypeImage:
+		if input.BootSource != "" && !validBootSource(input.BootSource) {
+			return fmt.Errorf("unsupported boot source %q", input.BootSource)
+		}
+		if err := requireBMCCapabilities(host, "virtual-media", "boot-source"); err != nil {
+			return err
+		}
+		if strings.TrimSpace(input.MediaURL) == "" {
+			return fmt.Errorf("media URL is required for image workflow")
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func requireBMCCapabilities(host machine.Machine, required ...string) error {
+	if host.BMC == nil {
+		return fmt.Errorf("machine has no bmc endpoint")
+	}
+	for _, capability := range required {
+		if !hasCapability(host.BMC.Capabilities, capability) {
+			return fmt.Errorf("machine BMC does not support %s", capability)
+		}
+	}
+	return nil
+}
+
+func hasCapability(capabilities []string, expected string) bool {
+	for _, capability := range capabilities {
+		if capability == expected {
+			return true
+		}
+	}
+	return false
+}
+
+func validBootSource(source machine.BootSource) bool {
+	switch source {
+	case machine.BootSourceDisk, machine.BootSourcePXE, machine.BootSourceVirtualMedia:
+		return true
+	default:
+		return false
+	}
 }
 
 func decodeEnvelopePayload[T any](payload []byte) (T, error) {

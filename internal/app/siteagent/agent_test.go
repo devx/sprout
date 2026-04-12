@@ -65,6 +65,7 @@ func TestCommissionAssignmentUpdatesWorkflowAndMachineFacts(t *testing.T) {
 		Registration: "sprout-registration-token",
 	}, bus, Handlers{
 		PowerCycler: stubPowerCycler{},
+		BMCExecutor: stubBMCExecutor{},
 		NetbootURL:  "http://boot.site.example.com",
 		MetadataURL: "http://metadata.site.example.com",
 		HTTPClient:  http.DefaultClient,
@@ -183,6 +184,7 @@ func TestProvisionAssignmentPublishesProgressEventsAndSucceeds(t *testing.T) {
 		Registration: "sprout-registration-token",
 	}, bus, Handlers{
 		PowerCycler: stubPowerCycler{},
+		BMCExecutor: stubBMCExecutor{},
 		NetbootURL:  "http://boot.site.example.com",
 		MetadataURL: "http://metadata.site.example.com",
 		HTTPClient:  http.DefaultClient,
@@ -219,8 +221,120 @@ func TestProvisionAssignmentPublishesProgressEventsAndSucceeds(t *testing.T) {
 	}
 }
 
+func TestImageAssignmentSucceedsViaBMCActions(t *testing.T) {
+	ctx := context.Background()
+	repo := store.NewMemory()
+	bus := messaging.NewInMemoryBus()
+	svc := controlplane.NewService(repo, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, controlplane.Actor{Subject: "admin-1", Role: auth.RoleAdmin}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	agentRecord, err := svc.RegisterAgent(ctx, "sprout-registration-token", controlplane.RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"image"},
+	}, "sprout-registration-token")
+	if err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	host, err := svc.CreateMachine(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+		BMC: &machine.BMC{
+			Address:      "https://bmc.lab-a.example.com",
+			Protocol:     "redfish",
+			SystemID:     "system-1",
+			Capabilities: []string{"virtual-media", "boot-source", "power-control"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	if err := svc.Subscribe(bus); err != nil {
+		t.Fatalf("subscribe control plane: %v", err)
+	}
+	agent := New(AgentConfig{
+		AgentID:      agentRecord.ID,
+		AgentName:    agentRecord.AgentName,
+		SiteID:       agentRecord.SiteID,
+		SiteSlug:     siteRecord.Slug,
+		Subject:      agentRecord.Subject,
+		HTTPAddr:     ":0",
+		Registration: "sprout-registration-token",
+	}, bus, Handlers{
+		PowerCycler: stubPowerCycler{},
+		BMCExecutor: stubBMCExecutor{},
+		NetbootURL:  "http://boot.site.example.com",
+		MetadataURL: "http://metadata.site.example.com",
+		HTTPClient:  http.DefaultClient,
+	})
+	if err := agent.Start(ctx); err != nil {
+		t.Fatalf("start agent: %v", err)
+	}
+
+	run, err := svc.StartWorkflow(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.StartWorkflowInput{
+		MachineID:  host.ID,
+		Type:       workflow.Type("image"),
+		Reason:     "mount installer media",
+		BootSource: machine.BootSourceVirtualMedia,
+		MediaURL:   "https://cache.example.com/ubuntu.iso",
+	})
+	if err != nil {
+		t.Fatalf("start workflow: %v", err)
+	}
+
+	dispatcher := outbox.NewDispatcher(repo, bus)
+	if err := dispatcher.FlushOnce(ctx); err != nil {
+		t.Fatalf("flush outbox: %v", err)
+	}
+
+	updatedWorkflow, err := svc.GetWorkflow(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("get workflow: %v", err)
+	}
+	if updatedWorkflow.Status != workflow.StatusSucceeded {
+		t.Fatalf("expected workflow succeeded, got %q", updatedWorkflow.Status)
+	}
+}
+
 type stubPowerCycler struct{}
 
 func (stubPowerCycler) PowerCycle(context.Context, machine.BMC) error {
+	return nil
+}
+
+type stubBMCExecutor struct{}
+
+func (stubBMCExecutor) PowerOn(context.Context, machine.BMC) error {
+	return nil
+}
+
+func (stubBMCExecutor) PowerOff(context.Context, machine.BMC) error {
+	return nil
+}
+
+func (stubBMCExecutor) PowerCycle(context.Context, machine.BMC) error {
+	return nil
+}
+
+func (stubBMCExecutor) SetBootSource(context.Context, machine.BMC, machine.BootSource) error {
+	return nil
+}
+
+func (stubBMCExecutor) AttachVirtualMedia(context.Context, machine.BMC, string) error {
 	return nil
 }

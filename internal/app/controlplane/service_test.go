@@ -571,3 +571,145 @@ func TestProvisionWorkflowRejectsUnknownImageOrProfile(t *testing.T) {
 		t.Fatalf("expected unknown image error, got %v", err)
 	}
 }
+
+func TestPowerOnWorkflowQueuesBMCAssignment(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"power-on"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	host, err := svc.CreateMachine(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+		BMC: &machine.BMC{
+			Address:      "https://bmc.lab-a.example.com",
+			Protocol:     "redfish",
+			SystemID:     "system-1",
+			Capabilities: []string{"power-control"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	run, err := svc.StartWorkflow(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, StartWorkflowInput{
+		MachineID: host.ID,
+		Type:      workflow.Type("power-on"),
+		Reason:    "power on for maintenance",
+	})
+	if err != nil {
+		t.Fatalf("start workflow: %v", err)
+	}
+
+	messages, err := memStore.PendingOutbox(ctx)
+	if err != nil {
+		t.Fatalf("pending outbox: %v", err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected 1 pending outbox message, got %d", len(messages))
+	}
+
+	envelope, err := messaging.DecodeEnvelope[messaging.Assignment](messages[0].Payload)
+	if err != nil {
+		t.Fatalf("decode assignment envelope: %v", err)
+	}
+	if envelope.Payload.WorkflowID != run.ID {
+		t.Fatalf("expected workflow id %q, got %q", run.ID, envelope.Payload.WorkflowID)
+	}
+	if envelope.Payload.Type != workflow.Type("power-on") {
+		t.Fatalf("expected assignment type power-on, got %q", envelope.Payload.Type)
+	}
+}
+
+func TestImageWorkflowRejectsMachineWithoutVirtualMediaCapability(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"image"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	host, err := svc.CreateMachine(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+		BMC: &machine.BMC{
+			Address:      "https://bmc.lab-a.example.com",
+			Protocol:     "redfish",
+			SystemID:     "system-1",
+			Capabilities: []string{"boot-source"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	_, err = svc.StartWorkflow(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, StartWorkflowInput{
+		MachineID: host.ID,
+		Type:      workflow.Type("image"),
+		Reason:    "attach installer media",
+	})
+	if err == nil {
+		t.Fatalf("expected image workflow to be rejected")
+	}
+	if !strings.Contains(err.Error(), "virtual-media") {
+		t.Fatalf("expected virtual-media validation error, got %v", err)
+	}
+}

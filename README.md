@@ -126,6 +126,10 @@ hostname: {{ hostname }}'
 go run ./cmd/sprout-cli machines create --site-id <site-id> --hostname node-01 --architecture x86_64
 go run ./cmd/sprout-cli machines commission <machine-id> --reason "commission for adoption"
 go run ./cmd/sprout-cli machines provision <machine-id> --image-ref ubuntu-24.04 --profile-ref default
+go run ./cmd/sprout-cli machines image <machine-id> --media-url https://cache.example.com/ubuntu.iso --boot-source virtual-media
+go run ./cmd/sprout-cli machines power-on <machine-id> --reason "restore service"
+go run ./cmd/sprout-cli machines power-off <machine-id> --reason "maintenance window"
+go run ./cmd/sprout-cli machines boot-source <machine-id> --boot-source pxe --reason "next boot from network"
 go run ./cmd/sprout-cli workflows events <workflow-id>
 go run ./cmd/sprout-cli sites health <site-id>
 go run ./cmd/sprout-cli discoveries list --site-id <site-id>

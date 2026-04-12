@@ -318,7 +318,11 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 
 		r.Post("/v1/machines/{machineId}/actions/commission", workflowHandler(service, workflow.TypeCommission))
 		r.Post("/v1/machines/{machineId}/actions/provision", workflowHandler(service, workflow.TypeProvision))
+		r.Post("/v1/machines/{machineId}/actions/image", workflowHandler(service, workflow.TypeImage))
+		r.Post("/v1/machines/{machineId}/actions/power-on", workflowHandler(service, workflow.TypePowerOn))
+		r.Post("/v1/machines/{machineId}/actions/power-off", workflowHandler(service, workflow.TypePowerOff))
 		r.Post("/v1/machines/{machineId}/actions/power-cycle", workflowHandler(service, workflow.TypePowerCycle))
+		r.Post("/v1/machines/{machineId}/actions/boot-source", workflowHandler(service, workflow.TypeBootSource))
 		r.Post("/v1/machines/{machineId}/actions/release", workflowHandler(service, workflow.TypeRelease))
 
 		r.Get("/v1/workflows", func(w http.ResponseWriter, r *http.Request) {
@@ -407,6 +411,8 @@ func workflowHandler(service *controlplane.Service, kind workflow.Type) http.Han
 			Reason      string `json:"reason"`
 			ImageRef    string `json:"imageRef"`
 			ProfileRef  string `json:"profileRef"`
+			BootSource  string `json:"bootSource"`
+			MediaURL    string `json:"mediaUrl"`
 		}
 		if r.ContentLength > 0 {
 			if !decodeJSON(w, r, &req) {
@@ -419,6 +425,8 @@ func workflowHandler(service *controlplane.Service, kind workflow.Type) http.Han
 			Reason:     req.Reason,
 			ImageRef:   req.ImageRef,
 			ProfileRef: req.ProfileRef,
+			BootSource: machine.BootSource(req.BootSource),
+			MediaURL:   req.MediaURL,
 		})
 		if err != nil {
 			writeControlPlaneError(w, err)

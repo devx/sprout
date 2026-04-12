@@ -188,6 +188,52 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 	provision.Flags().String("image-ref", "ubuntu-24.04", "image ref")
 	provision.Flags().String("profile-ref", "default", "profile ref")
 
+	image := &cobra.Command{
+		Use:   "image <machine-id>",
+		Short: "Boot installation media through BMC virtual media",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reason, _ := cmd.Flags().GetString("reason")
+			mediaURL, _ := cmd.Flags().GetString("media-url")
+			bootSource, _ := cmd.Flags().GetString("boot-source")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/machines/"+args[0]+"/actions/image", map[string]string{
+				"reason":     reason,
+				"mediaUrl":   mediaURL,
+				"bootSource": bootSource,
+			}, cmd.OutOrStdout())
+		},
+	}
+	image.Flags().String("reason", "", "imaging reason")
+	image.Flags().String("media-url", "", "virtual media URL")
+	image.Flags().String("boot-source", "virtual-media", "boot source")
+	_ = image.MarkFlagRequired("media-url")
+
+	powerOn := &cobra.Command{
+		Use:   "power-on <machine-id>",
+		Short: "Power on a machine",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reason, _ := cmd.Flags().GetString("reason")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/machines/"+args[0]+"/actions/power-on", map[string]string{
+				"reason": reason,
+			}, cmd.OutOrStdout())
+		},
+	}
+	powerOn.Flags().String("reason", "", "power on reason")
+
+	powerOff := &cobra.Command{
+		Use:   "power-off <machine-id>",
+		Short: "Power off a machine",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reason, _ := cmd.Flags().GetString("reason")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/machines/"+args[0]+"/actions/power-off", map[string]string{
+				"reason": reason,
+			}, cmd.OutOrStdout())
+		},
+	}
+	powerOff.Flags().String("reason", "", "power off reason")
+
 	powerCycle := &cobra.Command{
 		Use:   "power-cycle <machine-id>",
 		Short: "Power cycle a machine",
@@ -200,6 +246,21 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 		},
 	}
 	powerCycle.Flags().String("reason", "", "power cycle reason")
+	bootSource := &cobra.Command{
+		Use:   "boot-source <machine-id>",
+		Short: "Set the one-time boot source on a machine",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reason, _ := cmd.Flags().GetString("reason")
+			source, _ := cmd.Flags().GetString("boot-source")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/machines/"+args[0]+"/actions/boot-source", map[string]string{
+				"reason":     reason,
+				"bootSource": source,
+			}, cmd.OutOrStdout())
+		},
+	}
+	bootSource.Flags().String("reason", "", "boot source change reason")
+	bootSource.Flags().String("boot-source", "pxe", "boot source")
 	release := &cobra.Command{
 		Use:   "release <machine-id>",
 		Short: "Release a machine",
@@ -213,7 +274,7 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 	}
 	release.Flags().String("reason", "", "release reason")
 
-	cmd.AddCommand(create, list, get, commission, provision, powerCycle, release)
+	cmd.AddCommand(create, list, get, commission, provision, image, powerOn, powerOff, powerCycle, bootSource, release)
 	return cmd
 }
 

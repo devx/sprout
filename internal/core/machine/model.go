@@ -26,6 +26,14 @@ const (
 	PowerStateCycling PowerState = "cycling"
 )
 
+type BootSource string
+
+const (
+	BootSourceDisk         BootSource = "disk"
+	BootSourcePXE          BootSource = "pxe"
+	BootSourceVirtualMedia BootSource = "virtual-media"
+)
+
 type Interface struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -45,11 +53,13 @@ type Disk struct {
 }
 
 type BMC struct {
-	Address       string   `json:"address"`
-	Protocol      string   `json:"protocol"`
-	CredentialRef string   `json:"credentialRef"`
-	SystemID      string   `json:"systemId,omitempty"`
-	Capabilities  []string `json:"capabilities,omitempty"`
+	Address        string   `json:"address"`
+	Protocol       string   `json:"protocol"`
+	CredentialRef  string   `json:"credentialRef"`
+	SystemID       string   `json:"systemId,omitempty"`
+	ManagerID      string   `json:"managerId,omitempty"`
+	VirtualMediaID string   `json:"virtualMediaId,omitempty"`
+	Capabilities   []string `json:"capabilities,omitempty"`
 }
 
 type Machine struct {

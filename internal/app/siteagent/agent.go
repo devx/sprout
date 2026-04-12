@@ -23,6 +23,14 @@ type PowerCycler interface {
 	PowerCycle(ctx context.Context, endpoint machine.BMC) error
 }
 
+type BMCExecutor interface {
+	PowerOn(ctx context.Context, endpoint machine.BMC) error
+	PowerOff(ctx context.Context, endpoint machine.BMC) error
+	PowerCycle(ctx context.Context, endpoint machine.BMC) error
+	SetBootSource(ctx context.Context, endpoint machine.BMC, source machine.BootSource) error
+	AttachVirtualMedia(ctx context.Context, endpoint machine.BMC, mediaURL string) error
+}
+
 type AgentConfig struct {
 	AgentID      string
 	AgentName    string
@@ -35,6 +43,7 @@ type AgentConfig struct {
 
 type Handlers struct {
 	PowerCycler PowerCycler
+	BMCExecutor BMCExecutor
 	NetbootURL  string
 	MetadataURL string
 	HTTPClient  *http.Client
@@ -155,11 +164,90 @@ func (a *Agent) handleAssignment(ctx context.Context, assignment messaging.Assig
 			LifecycleState: machine.StateProvisioned,
 			PowerState:     machine.PowerStateOn,
 		})
+	case workflow.TypeImage:
+		if assignment.Machine.BMC == nil {
+			return a.fail(ctx, assignment, fmt.Errorf("machine has no bmc endpoint"))
+		}
+		if a.handlers.BMCExecutor == nil {
+			return a.fail(ctx, assignment, fmt.Errorf("agent has no bmc executor"))
+		}
+		if err := a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:    assignment.WorkflowID,
+			MachineID:     assignment.MachineID,
+			SiteID:        assignment.SiteID,
+			AgentID:       a.cfg.AgentID,
+			Type:          assignment.Type,
+			Status:        workflow.StatusRunning,
+			ResultSummary: "attaching virtual media",
+		}); err != nil {
+			return err
+		}
+		if err := a.handlers.BMCExecutor.AttachVirtualMedia(ctx, *assignment.Machine.BMC, assignment.Input["mediaUrl"]); err != nil {
+			return a.fail(ctx, assignment, err)
+		}
+		bootSource := bootSourceFromInput(assignment.Input["bootSource"])
+		if err := a.handlers.BMCExecutor.SetBootSource(ctx, *assignment.Machine.BMC, bootSource); err != nil {
+			return a.fail(ctx, assignment, err)
+		}
+		if err := a.handlers.BMCExecutor.PowerCycle(ctx, *assignment.Machine.BMC); err != nil {
+			return a.fail(ctx, assignment, err)
+		}
+		return a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:     assignment.WorkflowID,
+			MachineID:      assignment.MachineID,
+			SiteID:         assignment.SiteID,
+			AgentID:        a.cfg.AgentID,
+			Type:           assignment.Type,
+			Status:         workflow.StatusSucceeded,
+			ResultSummary:  "imaging boot media attached",
+			LifecycleState: machine.StateProvisioning,
+			PowerState:     machine.PowerStateOn,
+		})
+	case workflow.TypePowerOn:
+		if assignment.Machine.BMC == nil {
+			return a.fail(ctx, assignment, fmt.Errorf("machine has no bmc endpoint"))
+		}
+		if a.handlers.BMCExecutor == nil {
+			return a.fail(ctx, assignment, fmt.Errorf("agent has no bmc executor"))
+		}
+		if err := a.handlers.BMCExecutor.PowerOn(ctx, *assignment.Machine.BMC); err != nil {
+			return a.fail(ctx, assignment, err)
+		}
+		return a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:    assignment.WorkflowID,
+			MachineID:     assignment.MachineID,
+			SiteID:        assignment.SiteID,
+			AgentID:       a.cfg.AgentID,
+			Type:          assignment.Type,
+			Status:        workflow.StatusSucceeded,
+			ResultSummary: "power on completed",
+			PowerState:    machine.PowerStateOn,
+		})
+	case workflow.TypePowerOff:
+		if assignment.Machine.BMC == nil {
+			return a.fail(ctx, assignment, fmt.Errorf("machine has no bmc endpoint"))
+		}
+		if a.handlers.BMCExecutor == nil {
+			return a.fail(ctx, assignment, fmt.Errorf("agent has no bmc executor"))
+		}
+		if err := a.handlers.BMCExecutor.PowerOff(ctx, *assignment.Machine.BMC); err != nil {
+			return a.fail(ctx, assignment, err)
+		}
+		return a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:    assignment.WorkflowID,
+			MachineID:     assignment.MachineID,
+			SiteID:        assignment.SiteID,
+			AgentID:       a.cfg.AgentID,
+			Type:          assignment.Type,
+			Status:        workflow.StatusSucceeded,
+			ResultSummary: "power off completed",
+			PowerState:    machine.PowerStateOff,
+		})
 	case workflow.TypePowerCycle:
 		if assignment.Machine.BMC == nil {
 			return a.fail(ctx, assignment, fmt.Errorf("machine has no bmc endpoint"))
 		}
-		if err := a.handlers.PowerCycler.PowerCycle(ctx, *assignment.Machine.BMC); err != nil {
+		if err := a.powerCycle(ctx, *assignment.Machine.BMC); err != nil {
 			return a.fail(ctx, assignment, err)
 		}
 		return a.publishStatus(ctx, messaging.WorkflowStatus{
@@ -301,4 +389,23 @@ func (a *Agent) renderAutoinstall(assignment messaging.Assignment) (string, erro
 		return a.netboot.RenderAutoinstallForProvisioning(assignment.Machine, *assignment.Image, *assignment.Profile)
 	}
 	return a.netboot.RenderAutoinstall(assignment.Machine, assignment.Input["imageRef"])
+}
+
+func (a *Agent) powerCycle(ctx context.Context, endpoint machine.BMC) error {
+	if a.handlers.BMCExecutor != nil {
+		return a.handlers.BMCExecutor.PowerCycle(ctx, endpoint)
+	}
+	if a.handlers.PowerCycler != nil {
+		return a.handlers.PowerCycler.PowerCycle(ctx, endpoint)
+	}
+	return fmt.Errorf("agent has no power cycle handler")
+}
+
+func bootSourceFromInput(value string) machine.BootSource {
+	switch machine.BootSource(value) {
+	case machine.BootSourceDisk, machine.BootSourcePXE, machine.BootSourceVirtualMedia:
+		return machine.BootSource(value)
+	default:
+		return machine.BootSourceVirtualMedia
+	}
 }

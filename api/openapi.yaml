@@ -428,6 +428,28 @@ paths:
                 $ref: '#/components/schemas/WorkflowRun'
         '409':
           $ref: '#/components/responses/Conflict'
+  /v1/machines/{machineId}/actions/image:
+    post:
+      tags: [Machines]
+      summary: Boot installation media through BMC virtual media
+      operationId: imageMachine
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MachineId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImageMachineRequest'
+      responses:
+        '202':
+          description: Workflow accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRun'
   /v1/machines/{machineId}/actions/power-cycle:
     post:
       tags: [Machines]
@@ -443,6 +465,72 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ActionRequest'
+      responses:
+        '202':
+          description: Workflow accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRun'
+  /v1/machines/{machineId}/actions/power-on:
+    post:
+      tags: [Machines]
+      summary: Request a power-on workflow
+      operationId: powerOnMachine
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MachineId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActionRequest'
+      responses:
+        '202':
+          description: Workflow accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRun'
+  /v1/machines/{machineId}/actions/power-off:
+    post:
+      tags: [Machines]
+      summary: Request a power-off workflow
+      operationId: powerOffMachine
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MachineId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActionRequest'
+      responses:
+        '202':
+          description: Workflow accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRun'
+  /v1/machines/{machineId}/actions/boot-source:
+    post:
+      tags: [Machines]
+      summary: Set the one-time boot source for a machine
+      operationId: setMachineBootSource
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MachineId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BootSourceRequest'
       responses:
         '202':
           description: Workflow accepted
@@ -1028,6 +1116,31 @@ components:
         reason:
           type: string
       required: [imageRef, profileRef]
+    ImageMachineRequest:
+      type: object
+      properties:
+        mediaUrl:
+          type: string
+        bootSource:
+          $ref: '#/components/schemas/BootSource'
+        requestedBy:
+          type: string
+        reason:
+          type: string
+      required: [mediaUrl]
+    BootSourceRequest:
+      type: object
+      properties:
+        bootSource:
+          $ref: '#/components/schemas/BootSource'
+        requestedBy:
+          type: string
+        reason:
+          type: string
+      required: [bootSource]
+    BootSource:
+      type: string
+      enum: [disk, pxe, virtual-media]
     WorkflowRun:
       type: object
       properties:
@@ -1039,7 +1152,7 @@ components:
           type: string
         type:
           type: string
-          enum: [commission, provision, power-cycle, release, day2]
+          enum: [commission, provision, image, power-on, power-off, power-cycle, boot-source, release, day2]
         status:
           type: string
           enum: [pending, running, succeeded, failed, cancelled]
@@ -1203,6 +1316,10 @@ components:
         credentialRef:
           type: string
         systemId:
+          type: string
+        managerId:
+          type: string
+        virtualMediaId:
           type: string
         capabilities:
           type: array

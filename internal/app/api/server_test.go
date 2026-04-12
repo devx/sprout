@@ -374,6 +374,71 @@ func TestProvisioningResourceEndpoints(t *testing.T) {
 	}
 }
 
+func TestMachineImageActionEndpointAcceptsRequest(t *testing.T) {
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(context.Background(), controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(context.Background(), "sprout-registration-token", controlplane.RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"image"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	host, err := svc.CreateMachine(context.Background(), controlplane.Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, controlplane.CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+		BMC: &machine.BMC{
+			Address:      "https://bmc.lab-a.example.com",
+			Protocol:     "redfish",
+			SystemID:     "system-1",
+			Capabilities: []string{"virtual-media", "boot-source", "power-control"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"operator-token": {Subject: "operator-1", Groups: []string{"sprout-operators"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/machines/"+host.ID+"/actions/image", bytes.NewBufferString(`{"reason":"image from virtual media","mediaUrl":"https://cache.example.com/ubuntu.iso","bootSource":"virtual-media"}`))
+	req.Header.Set("Authorization", "Bearer operator-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", resp.Code, resp.Body.String())
+	}
+}
+
 type fakeVerifier struct {
 	tokens map[string]auth.Claims
 }
