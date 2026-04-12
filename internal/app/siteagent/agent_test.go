@@ -311,6 +311,52 @@ func TestImageAssignmentSucceedsViaBMCActions(t *testing.T) {
 	}
 }
 
+func TestDay2MaintenanceEnterAssignmentPublishesSucceededStatus(t *testing.T) {
+	bus := &recordingBus{}
+	agent := New(AgentConfig{
+		AgentID:   "agent-1",
+		AgentName: "agent-a",
+		SiteID:    "site-1",
+		SiteSlug:  "lab-a",
+	}, bus, Handlers{
+		PowerCycler: stubPowerCycler{},
+		BMCExecutor: stubBMCExecutor{},
+		HTTPClient:  http.DefaultClient,
+	})
+
+	err := agent.handleAssignment(context.Background(), messaging.Assignment{
+		WorkflowID: "workflow-1",
+		MachineID:  "machine-1",
+		SiteID:     "site-1",
+		Type:       workflow.TypeDay2,
+		Machine: machine.Machine{
+			ID:             "machine-1",
+			SiteID:         "site-1",
+			LifecycleState: machine.StateReady,
+		},
+		Input: map[string]string{
+			"action": "maintenance-enter",
+		},
+	})
+	if err != nil {
+		t.Fatalf("handle assignment: %v", err)
+	}
+	if len(bus.messages) == 0 {
+		t.Fatalf("expected published status messages")
+	}
+
+	envelope, err := messaging.DecodeEnvelope[messaging.WorkflowStatus](bus.messages[len(bus.messages)-1].payload)
+	if err != nil {
+		t.Fatalf("decode workflow status: %v", err)
+	}
+	if envelope.Payload.Status != workflow.StatusSucceeded {
+		t.Fatalf("expected succeeded status, got %q", envelope.Payload.Status)
+	}
+	if envelope.Payload.LifecycleState != machine.StateMaintenance {
+		t.Fatalf("expected lifecycle state maintenance, got %q", envelope.Payload.LifecycleState)
+	}
+}
+
 type stubPowerCycler struct{}
 
 func (stubPowerCycler) PowerCycle(context.Context, machine.BMC) error {
@@ -336,5 +382,26 @@ func (stubBMCExecutor) SetBootSource(context.Context, machine.BMC, machine.BootS
 }
 
 func (stubBMCExecutor) AttachVirtualMedia(context.Context, machine.BMC, string) error {
+	return nil
+}
+
+type recordingBus struct {
+	messages []recordedMessage
+}
+
+type recordedMessage struct {
+	subject string
+	payload []byte
+}
+
+func (b *recordingBus) Publish(_ context.Context, subject string, payload []byte) error {
+	b.messages = append(b.messages, recordedMessage{
+		subject: subject,
+		payload: append([]byte(nil), payload...),
+	})
+	return nil
+}
+
+func (b *recordingBus) Subscribe(string, messaging.Handler) error {
 	return nil
 }

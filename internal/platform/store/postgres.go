@@ -462,15 +462,15 @@ func (p *Postgres) CreateWorkflow(ctx context.Context, item workflow.Run) error 
 		return err
 	}
 	_, err = p.pool.Exec(ctx, `
-		INSERT INTO workflows(id, machine_id, site_id, type, status, requested_by, assigned_agent_id, started_at, completed_at, result_summary, input, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-	`, item.ID, item.MachineID, item.SiteID, item.Type, item.Status, item.RequestedBy, emptyString(item.AssignedAgentID), item.StartedAt, item.CompletedAt, emptyString(item.ResultSummary), jsonArg(input), item.CreatedAt, item.UpdatedAt)
+		INSERT INTO workflows(id, machine_id, site_id, type, status, requested_by, assigned_agent_id, lease_expires_at, started_at, completed_at, result_summary, input, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+	`, item.ID, item.MachineID, item.SiteID, item.Type, item.Status, item.RequestedBy, emptyString(item.AssignedAgentID), item.LeaseExpiresAt, item.StartedAt, item.CompletedAt, emptyString(item.ResultSummary), jsonArg(input), item.CreatedAt, item.UpdatedAt)
 	return err
 }
 
 func (p *Postgres) GetWorkflow(ctx context.Context, id string) (workflow.Run, error) {
 	row := p.pool.QueryRow(ctx, `
-		SELECT id, machine_id, site_id, type, status, requested_by, assigned_agent_id, started_at, completed_at, result_summary, input, created_at, updated_at
+		SELECT id, machine_id, site_id, type, status, requested_by, assigned_agent_id, lease_expires_at, started_at, completed_at, result_summary, input, created_at, updated_at
 		FROM workflows WHERE id = $1
 	`, id)
 	return scanWorkflow(row)
@@ -484,15 +484,15 @@ func (p *Postgres) UpdateWorkflow(ctx context.Context, item workflow.Run) error 
 	_, err = p.pool.Exec(ctx, `
 		UPDATE workflows
 		SET machine_id = $2, site_id = $3, type = $4, status = $5, requested_by = $6, assigned_agent_id = $7,
-		    started_at = $8, completed_at = $9, result_summary = $10, input = $11, updated_at = $12
+		    lease_expires_at = $8, started_at = $9, completed_at = $10, result_summary = $11, input = $12, updated_at = $13
 		WHERE id = $1
-	`, item.ID, item.MachineID, item.SiteID, item.Type, item.Status, item.RequestedBy, emptyString(item.AssignedAgentID), item.StartedAt, item.CompletedAt, emptyString(item.ResultSummary), jsonArg(input), item.UpdatedAt)
+	`, item.ID, item.MachineID, item.SiteID, item.Type, item.Status, item.RequestedBy, emptyString(item.AssignedAgentID), item.LeaseExpiresAt, item.StartedAt, item.CompletedAt, emptyString(item.ResultSummary), jsonArg(input), item.UpdatedAt)
 	return err
 }
 
 func (p *Postgres) ListWorkflows(ctx context.Context, machineID string) ([]workflow.Run, error) {
 	query := `
-		SELECT id, machine_id, site_id, type, status, requested_by, assigned_agent_id, started_at, completed_at, result_summary, input, created_at, updated_at
+		SELECT id, machine_id, site_id, type, status, requested_by, assigned_agent_id, lease_expires_at, started_at, completed_at, result_summary, input, created_at, updated_at
 		FROM workflows
 	`
 	args := []any{}
@@ -756,10 +756,10 @@ func scanProfile(row scanner) (provisioning.Profile, error) {
 func scanWorkflow(row scanner) (workflow.Run, error) {
 	var item workflow.Run
 	var input []byte
-	var startedAt, completedAt pgtype.Timestamptz
+	var leaseExpiresAt, startedAt, completedAt pgtype.Timestamptz
 	var assignedAgentID *string
 	var resultSummary *string
-	err := row.Scan(&item.ID, &item.MachineID, &item.SiteID, &item.Type, &item.Status, &item.RequestedBy, &assignedAgentID, &startedAt, &completedAt, &resultSummary, &input, &item.CreatedAt, &item.UpdatedAt)
+	err := row.Scan(&item.ID, &item.MachineID, &item.SiteID, &item.Type, &item.Status, &item.RequestedBy, &assignedAgentID, &leaseExpiresAt, &startedAt, &completedAt, &resultSummary, &input, &item.CreatedAt, &item.UpdatedAt)
 	if err != nil {
 		return workflow.Run{}, err
 	}
@@ -768,6 +768,9 @@ func scanWorkflow(row scanner) (workflow.Run, error) {
 	}
 	if assignedAgentID != nil {
 		item.AssignedAgentID = *assignedAgentID
+	}
+	if leaseExpiresAt.Valid {
+		item.LeaseExpiresAt = &leaseExpiresAt.Time
 	}
 	if startedAt.Valid {
 		item.StartedAt = &startedAt.Time

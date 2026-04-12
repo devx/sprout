@@ -42,7 +42,7 @@ Documentation changes should:
 
 API changes should:
 
-- update [api/openapi.yaml](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/api/openapi.yaml)
+- update [api/openapi.yaml](/api/openapi.yaml)
 - explain compatibility impact
 - note new resources, fields, enums, or error behavior
 - update relevant docs in `docs/product/` or `docs/architecture/`

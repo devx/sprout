@@ -34,6 +34,7 @@ type Run struct {
 	Status          Status            `json:"status"`
 	RequestedBy     string            `json:"requestedBy"`
 	AssignedAgentID string            `json:"assignedAgentId,omitempty"`
+	LeaseExpiresAt  *time.Time        `json:"leaseExpiresAt,omitempty"`
 	StartedAt       *time.Time        `json:"startedAt,omitempty"`
 	CompletedAt     *time.Time        `json:"completedAt,omitempty"`
 	ResultSummary   string            `json:"resultSummary,omitempty"`

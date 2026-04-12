@@ -1,0 +1,2 @@
+ALTER TABLE workflows
+  ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ NULL;

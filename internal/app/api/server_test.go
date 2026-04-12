@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/opencenter/openCenter-sprout/internal/app/controlplane"
@@ -436,6 +438,532 @@ func TestMachineImageActionEndpointAcceptsRequest(t *testing.T) {
 	handler.ServeHTTP(resp, req)
 	if resp.Code != http.StatusAccepted {
 		t.Fatalf("expected 202, got %d: %s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestCreateApprovalAndActionExecutionEndpoints(t *testing.T) {
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(context.Background(), controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(context.Background(), "sprout-registration-token", controlplane.RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"release"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	host, err := svc.CreateMachine(context.Background(), controlplane.Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, controlplane.CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateProvisioned,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"admin-token":    {Subject: "admin-1", Groups: []string{"sprout-admins"}},
+				"operator-token": {Subject: "operator-1", Groups: []string{"sprout-operators"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	approvalReq := httptest.NewRequest(http.MethodPost, "/v1/approvals", bytes.NewBufferString(`{"machineId":"`+host.ID+`","action":"release","decision":"approved","reason":"change approved"}`))
+	approvalReq.Header.Set("Authorization", "Bearer admin-token")
+	approvalReq.Header.Set("Content-Type", "application/json")
+	approvalResp := httptest.NewRecorder()
+	handler.ServeHTTP(approvalResp, approvalReq)
+	if approvalResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", approvalResp.Code, approvalResp.Body.String())
+	}
+
+	var approvalPayload map[string]any
+	if err := json.NewDecoder(approvalResp.Body).Decode(&approvalPayload); err != nil {
+		t.Fatalf("decode approval payload: %v", err)
+	}
+	approvalID, _ := approvalPayload["id"].(string)
+	if approvalID == "" {
+		t.Fatalf("expected approval id in response")
+	}
+
+	executionReq := httptest.NewRequest(http.MethodPost, "/v1/action-executions", bytes.NewBufferString(`{"machineId":"`+host.ID+`","action":"release","reason":"release host","approvalId":"`+approvalID+`"}`))
+	executionReq.Header.Set("Authorization", "Bearer operator-token")
+	executionReq.Header.Set("Content-Type", "application/json")
+	executionResp := httptest.NewRecorder()
+	handler.ServeHTTP(executionResp, executionReq)
+	if executionResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", executionResp.Code, executionResp.Body.String())
+	}
+}
+
+func TestActionExecutionRejectsUnsafeRemoteTask(t *testing.T) {
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(context.Background(), controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(context.Background(), "sprout-registration-token", controlplane.RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"remote-task"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	host, err := svc.CreateMachine(context.Background(), controlplane.Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, controlplane.CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"admin-token":    {Subject: "admin-1", Groups: []string{"sprout-admins"}},
+				"operator-token": {Subject: "operator-1", Groups: []string{"sprout-operators"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	approvalReq := httptest.NewRequest(http.MethodPost, "/v1/approvals", bytes.NewBufferString(`{"machineId":"`+host.ID+`","action":"remote-task","decision":"approved","reason":"change approved"}`))
+	approvalReq.Header.Set("Authorization", "Bearer admin-token")
+	approvalReq.Header.Set("Content-Type", "application/json")
+	approvalResp := httptest.NewRecorder()
+	handler.ServeHTTP(approvalResp, approvalReq)
+	if approvalResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", approvalResp.Code, approvalResp.Body.String())
+	}
+
+	var approvalPayload map[string]any
+	if err := json.NewDecoder(approvalResp.Body).Decode(&approvalPayload); err != nil {
+		t.Fatalf("decode approval payload: %v", err)
+	}
+	approvalID, _ := approvalPayload["id"].(string)
+
+	executionReq := httptest.NewRequest(http.MethodPost, "/v1/action-executions", bytes.NewBufferString(`{"machineId":"`+host.ID+`","action":"remote-task","reason":"inspect host","approvalId":"`+approvalID+`","command":"echo ok; shutdown -h now"}`))
+	executionReq.Header.Set("Authorization", "Bearer operator-token")
+	executionReq.Header.Set("Content-Type", "application/json")
+	executionResp := httptest.NewRecorder()
+	handler.ServeHTTP(executionResp, executionReq)
+	if executionResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", executionResp.Code, executionResp.Body.String())
+	}
+}
+
+func TestSiteScopedOperatorCannotReadOtherSite(t *testing.T) {
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins": auth.RoleAdmin,
+		},
+	})
+
+	siteA, err := svc.CreateSite(context.Background(), controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site A: %v", err)
+	}
+	siteB, err := svc.CreateSite(context.Background(), controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab B",
+		Slug: "lab-b",
+	})
+	if err != nil {
+		t.Fatalf("create site B: %v", err)
+	}
+
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"site-a-operator": {Subject: "operator-a", Groups: []string{"sprout-site:" + siteA.ID + ":operator"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/sites/"+siteB.ID+"/health", nil)
+	req.Header.Set("Authorization", "Bearer site-a-operator")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d: %s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestPolicyDecisionsEndpointListsDeniedDecision(t *testing.T) {
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(context.Background(), controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(context.Background(), "sprout-registration-token", controlplane.RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"remote-task"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	host, err := svc.CreateMachine(context.Background(), controlplane.Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, controlplane.CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"admin-token":    {Subject: "admin-1", Groups: []string{"sprout-admins"}},
+				"operator-token": {Subject: "operator-1", Groups: []string{"sprout-operators"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	approvalReq := httptest.NewRequest(http.MethodPost, "/v1/approvals", bytes.NewBufferString(`{"machineId":"`+host.ID+`","action":"remote-task","decision":"approved","reason":"change approved"}`))
+	approvalReq.Header.Set("Authorization", "Bearer admin-token")
+	approvalReq.Header.Set("Content-Type", "application/json")
+	approvalResp := httptest.NewRecorder()
+	handler.ServeHTTP(approvalResp, approvalReq)
+	if approvalResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", approvalResp.Code, approvalResp.Body.String())
+	}
+
+	var approvalPayload map[string]any
+	if err := json.NewDecoder(approvalResp.Body).Decode(&approvalPayload); err != nil {
+		t.Fatalf("decode approval payload: %v", err)
+	}
+	approvalID, _ := approvalPayload["id"].(string)
+
+	executionReq := httptest.NewRequest(http.MethodPost, "/v1/action-executions", bytes.NewBufferString(`{"machineId":"`+host.ID+`","action":"remote-task","reason":"inspect host","approvalId":"`+approvalID+`","command":"echo ok; shutdown -h now"}`))
+	executionReq.Header.Set("Authorization", "Bearer operator-token")
+	executionReq.Header.Set("Content-Type", "application/json")
+	executionResp := httptest.NewRecorder()
+	handler.ServeHTTP(executionResp, executionReq)
+	if executionResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", executionResp.Code, executionResp.Body.String())
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/v1/policy-decisions?machineId="+host.ID, nil)
+	listReq.Header.Set("Authorization", "Bearer operator-token")
+	listResp := httptest.NewRecorder()
+	handler.ServeHTTP(listResp, listReq)
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", listResp.Code, listResp.Body.String())
+	}
+}
+
+func TestSyncJobEndpoints(t *testing.T) {
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(context.Background(), controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(context.Background(), "sprout-registration-token", controlplane.RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"artifact-sync"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	if _, err := svc.CreateArtifact(context.Background(), controlplane.Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, controlplane.CreateArtifactInput{
+		Ref:     "ubuntu-cache",
+		Name:    "Ubuntu Cache",
+		Backend: provisioning.ArtifactBackendFilesystem,
+		BaseURL: "http://cache.site.example.com/artifacts",
+		Prefix:  "ubuntu/24.04",
+	}); err != nil {
+		t.Fatalf("create artifact: %v", err)
+	}
+
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"operator-token": {Subject: "operator-1", Groups: []string{"sprout-operators"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/sync-jobs", bytes.NewBufferString(`{"siteId":"`+siteRecord.ID+`","artifactRef":"ubuntu-cache","mode":"preseed"}`))
+	createReq.Header.Set("Authorization", "Bearer operator-token")
+	createReq.Header.Set("Content-Type", "application/json")
+	createResp := httptest.NewRecorder()
+	handler.ServeHTTP(createResp, createReq)
+	if createResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", createResp.Code, createResp.Body.String())
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/v1/sync-jobs?siteId="+siteRecord.ID, nil)
+	listReq.Header.Set("Authorization", "Bearer operator-token")
+	listResp := httptest.NewRecorder()
+	handler.ServeHTTP(listResp, listReq)
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", listResp.Code, listResp.Body.String())
+	}
+}
+
+func TestIntegrationJobEndpointsExportMetadataAndExposeMetrics(t *testing.T) {
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(context.Background(), controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.CreateMachine(context.Background(), controlplane.Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, controlplane.CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		SerialNumber: "serial-1",
+		Lifecycle:    machine.StateProvisioned,
+	}); err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	exported := make(chan []byte, 1)
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		exported <- body
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer sink.Close()
+
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"operator-token": {Subject: "operator-1", Groups: []string{"sprout-operators"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/integration-jobs", bytes.NewBufferString(`{"name":"lab-a-export","siteId":"`+siteRecord.ID+`","kind":"metadata-export","provider":"webhook","endpoint":"`+sink.URL+`"}`))
+	createReq.Header.Set("Authorization", "Bearer operator-token")
+	createReq.Header.Set("Content-Type", "application/json")
+	createResp := httptest.NewRecorder()
+	handler.ServeHTTP(createResp, createReq)
+	if createResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", createResp.Code, createResp.Body.String())
+	}
+	if createResp.Header().Get("X-Request-Id") == "" {
+		t.Fatalf("expected X-Request-Id header")
+	}
+
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+		t.Fatalf("decode create payload: %v", err)
+	}
+	if created.ID == "" {
+		t.Fatalf("expected integration job id")
+	}
+
+	runReq := httptest.NewRequest(http.MethodPost, "/v1/integration-jobs/"+created.ID+"/actions/run", nil)
+	runReq.Header.Set("Authorization", "Bearer operator-token")
+	runResp := httptest.NewRecorder()
+	handler.ServeHTTP(runResp, runReq)
+	if runResp.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", runResp.Code, runResp.Body.String())
+	}
+
+	payload := <-exported
+	if !strings.Contains(string(payload), `"machines"`) {
+		t.Fatalf("expected metadata export payload to include machines, got %s", string(payload))
+	}
+
+	metricsReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	metricsResp := httptest.NewRecorder()
+	handler.ServeHTTP(metricsResp, metricsReq)
+	if metricsResp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", metricsResp.Code, metricsResp.Body.String())
+	}
+	metricsBody := metricsResp.Body.String()
+	if !strings.Contains(metricsBody, `sprout_http_requests_total{method="POST",path="/v1/integration-jobs",status="201"}`) {
+		t.Fatalf("expected integration job request metric, got %s", metricsBody)
+	}
+	if !strings.Contains(metricsBody, `sprout_integration_job_runs_total{kind="metadata-export",provider="webhook",status="succeeded"} 1`) {
+		t.Fatalf("expected integration job run metric, got %s", metricsBody)
+	}
+}
+
+func TestIntegrationJobRunImportsInventory(t *testing.T) {
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(context.Background(), controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"hostname":"imported-01","serialNumber":"serial-imported","architecture":"x86_64","assetTag":"asset-1"}]}`))
+	}))
+	defer source.Close()
+
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"operator-token": {Subject: "operator-1", Groups: []string{"sprout-operators"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/integration-jobs", bytes.NewBufferString(`{"name":"lab-a-import","siteId":"`+siteRecord.ID+`","kind":"inventory-import","provider":"http","endpoint":"`+source.URL+`"}`))
+	createReq.Header.Set("Authorization", "Bearer operator-token")
+	createReq.Header.Set("Content-Type", "application/json")
+	createResp := httptest.NewRecorder()
+	handler.ServeHTTP(createResp, createReq)
+	if createResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", createResp.Code, createResp.Body.String())
+	}
+
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+		t.Fatalf("decode create payload: %v", err)
+	}
+
+	runReq := httptest.NewRequest(http.MethodPost, "/v1/integration-jobs/"+created.ID+"/actions/run", nil)
+	runReq.Header.Set("Authorization", "Bearer operator-token")
+	runResp := httptest.NewRecorder()
+	handler.ServeHTTP(runResp, runReq)
+	if runResp.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", runResp.Code, runResp.Body.String())
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/v1/machines?siteId="+siteRecord.ID, nil)
+	listReq.Header.Set("Authorization", "Bearer operator-token")
+	listResp := httptest.NewRecorder()
+	handler.ServeHTTP(listResp, listReq)
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", listResp.Code, listResp.Body.String())
+	}
+
+	var payload struct {
+		Items []machine.Machine `json:"items"`
+	}
+	if err := json.NewDecoder(listResp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode machines payload: %v", err)
+	}
+	if len(payload.Items) != 1 || payload.Items[0].Hostname != "imported-01" {
+		t.Fatalf("expected imported machine in site inventory, got %+v", payload.Items)
 	}
 }
 

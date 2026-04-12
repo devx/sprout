@@ -20,6 +20,8 @@ tags:
   - name: Profiles
   - name: Machines
   - name: Workflows
+  - name: Sync Jobs
+  - name: Integration Jobs
   - name: Discoveries
   - name: Agents
   - name: Audit
@@ -36,6 +38,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthStatus'
+  /metrics:
+    get:
+      tags: [Health]
+      summary: Export Prometheus-compatible metrics
+      operationId: getMetrics
+      responses:
+        '200':
+          description: Metrics exported
+          content:
+            text/plain:
+              schema:
+                type: string
   /v1/sites:
     get:
       tags: [Sites]
@@ -628,6 +642,154 @@ paths:
                 required: [items]
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/sync-jobs:
+    get:
+      tags: [Sync Jobs]
+      summary: List artifact sync jobs
+      operationId: listSyncJobs
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: siteId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Sync jobs retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SyncJob'
+                required: [items]
+    post:
+      tags: [Sync Jobs]
+      summary: Create an artifact sync job
+      operationId: createSyncJob
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSyncJobRequest'
+      responses:
+        '201':
+          description: Sync job created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncJob'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/sync-jobs/{jobId}:
+    get:
+      tags: [Sync Jobs]
+      summary: Get an artifact sync job
+      operationId: getSyncJob
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/SyncJobId'
+      responses:
+        '200':
+          description: Sync job retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncJob'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/integration-jobs:
+    get:
+      tags: [Integration Jobs]
+      summary: List integration jobs
+      operationId: listIntegrationJobs
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: siteId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Integration jobs retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/IntegrationJob'
+                required: [items]
+    post:
+      tags: [Integration Jobs]
+      summary: Create an integration job
+      operationId: createIntegrationJob
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateIntegrationJobRequest'
+      responses:
+        '201':
+          description: Integration job created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationJob'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/integration-jobs/{jobId}:
+    get:
+      tags: [Integration Jobs]
+      summary: Get an integration job
+      operationId: getIntegrationJob
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IntegrationJobId'
+      responses:
+        '200':
+          description: Integration job retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationJob'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/integration-jobs/{jobId}/actions/run:
+    post:
+      tags: [Integration Jobs]
+      summary: Run an integration job immediately
+      operationId: runIntegrationJob
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IntegrationJobId'
+      responses:
+        '202':
+          description: Integration job run accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationJob'
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /v1/discoveries:
     get:
       tags: [Discoveries]
@@ -780,6 +942,180 @@ paths:
                     items:
                       $ref: '#/components/schemas/AuditEvent'
                 required: [items]
+  /v1/day2-actions:
+    get:
+      tags: [Day2]
+      summary: List registered day-2 actions
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Day-2 actions retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Day2Action'
+                required: [items]
+  /v1/action-executions:
+    get:
+      tags: [Day2]
+      summary: List day-2 action executions
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: machineId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Action executions retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ActionExecution'
+                required: [items]
+    post:
+      tags: [Day2]
+      summary: Create a day-2 action execution
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecuteActionRequest'
+      responses:
+        '201':
+          description: Action execution created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionExecution'
+  /v1/action-executions/{executionId}:
+    get:
+      tags: [Day2]
+      summary: Get one day-2 action execution
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: executionId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Action execution retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionExecution'
+  /v1/action-executions/{executionId}/evidence:
+    get:
+      tags: [Day2]
+      summary: List evidence for a day-2 action execution
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: executionId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Evidence retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/EvidenceRecord'
+                required: [items]
+  /v1/approvals:
+    get:
+      tags: [Day2]
+      summary: List approvals
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: machineId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Approvals retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Approval'
+                required: [items]
+    post:
+      tags: [Day2]
+      summary: Create an approval for a day-2 action
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalRequest'
+      responses:
+        '201':
+          description: Approval created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+  /v1/policy-decisions:
+    get:
+      tags: [Security]
+      summary: List policy decisions
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: machineId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Policy decisions retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PolicyDecision'
+                required: [items]
 components:
   securitySchemes:
     bearerAuth:
@@ -831,6 +1167,18 @@ components:
         type: string
     ProfileId:
       name: profileId
+      in: path
+      required: true
+      schema:
+        type: string
+    SyncJobId:
+      name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    IntegrationJobId:
+      name: jobId
       in: path
       required: true
       schema:
@@ -1141,6 +1489,145 @@ components:
     BootSource:
       type: string
       enum: [disk, pxe, virtual-media]
+    Day2Action:
+      type: object
+      properties:
+        name:
+          type: string
+          enum: [reboot, reprovision, release, maintenance-enter, maintenance-exit, remote-task]
+        description:
+          type: string
+        requiresApproval:
+          type: boolean
+    ExecuteActionRequest:
+      type: object
+      properties:
+        machineId:
+          type: string
+        action:
+          type: string
+          enum: [reboot, reprovision, release, maintenance-enter, maintenance-exit, remote-task]
+        reason:
+          type: string
+        approvalId:
+          type: string
+        command:
+          type: string
+        imageRef:
+          type: string
+        profileRef:
+          type: string
+      required: [machineId, action]
+    ActionExecution:
+      type: object
+      properties:
+        id:
+          type: string
+        machineId:
+          type: string
+        siteId:
+          type: string
+        action:
+          type: string
+          enum: [reboot, reprovision, release, maintenance-enter, maintenance-exit, remote-task]
+        status:
+          type: string
+          enum: [pending, running, succeeded, failed, cancelled]
+        requestedBy:
+          type: string
+        approvalId:
+          type: string
+        workflowId:
+          type: string
+        reason:
+          type: string
+        command:
+          type: string
+        imageRef:
+          type: string
+        profileRef:
+          type: string
+        resultSummary:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ApprovalRequest:
+      type: object
+      properties:
+        machineId:
+          type: string
+        action:
+          type: string
+          enum: [reboot, reprovision, release, maintenance-enter, maintenance-exit, remote-task]
+        decision:
+          type: string
+          enum: [approved, rejected]
+        reason:
+          type: string
+      required: [machineId, action, decision]
+    Approval:
+      type: object
+      properties:
+        id:
+          type: string
+        machineId:
+          type: string
+        siteId:
+          type: string
+        action:
+          type: string
+          enum: [reboot, reprovision, release, maintenance-enter, maintenance-exit, remote-task]
+        decision:
+          type: string
+          enum: [approved, rejected]
+        approvedBy:
+          type: string
+        reason:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    EvidenceRecord:
+      type: object
+      properties:
+        id:
+          type: string
+        executionId:
+          type: string
+        uri:
+          type: string
+        kind:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    PolicyDecision:
+      type: object
+      properties:
+        id:
+          type: string
+        siteId:
+          type: string
+        machineId:
+          type: string
+        action:
+          type: string
+        subject:
+          type: string
+        allowed:
+          type: boolean
+        reason:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
     WorkflowRun:
       type: object
       properties:
@@ -1160,6 +1647,10 @@ components:
           type: string
         assignedAgentId:
           type: string
+        leaseExpiresAt:
+          type: string
+          format: date-time
+          nullable: true
         startedAt:
           type: string
           format: date-time
@@ -1176,6 +1667,100 @@ components:
         - type
         - status
         - requestedBy
+    CreateSyncJobRequest:
+      type: object
+      properties:
+        siteId:
+          type: string
+        artifactRef:
+          type: string
+        mode:
+          type: string
+          enum: [preseed, refresh]
+      required: [siteId, artifactRef, mode]
+    SyncJob:
+      type: object
+      properties:
+        id:
+          type: string
+        siteId:
+          type: string
+        artifactRef:
+          type: string
+        mode:
+          type: string
+          enum: [preseed, refresh]
+        status:
+          type: string
+          enum: [pending, running, succeeded, failed]
+        assignedAgentId:
+          type: string
+        leaseExpiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        resultSummary:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required: [id, siteId, artifactRef, mode, status, createdAt, updatedAt]
+    CreateIntegrationJobRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        siteId:
+          type: string
+        machineId:
+          type: string
+        kind:
+          type: string
+          enum: [metadata-export, inventory-import]
+        provider:
+          type: string
+          enum: [webhook, openmetadata, http]
+        endpoint:
+          type: string
+      required: [name, siteId, kind, provider, endpoint]
+    IntegrationJob:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        siteId:
+          type: string
+        machineId:
+          type: string
+        kind:
+          type: string
+          enum: [metadata-export, inventory-import]
+        provider:
+          type: string
+          enum: [webhook, openmetadata, http]
+        endpoint:
+          type: string
+        status:
+          type: string
+          enum: [ready, running, succeeded, failed]
+        lastRunAt:
+          type: string
+          format: date-time
+          nullable: true
+        resultSummary:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required: [id, name, siteId, kind, provider, endpoint, status, createdAt, updatedAt]
     WorkflowEvent:
       type: object
       properties:

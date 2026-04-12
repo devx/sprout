@@ -7,11 +7,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/opencenter/openCenter-sprout/internal/core/approval"
 	"github.com/opencenter/openCenter-sprout/internal/core/audit"
+	"github.com/opencenter/openCenter-sprout/internal/core/day2"
 	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
+	"github.com/opencenter/openCenter-sprout/internal/core/evidence"
+	"github.com/opencenter/openCenter-sprout/internal/core/integrationjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/policy"
 	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
+	"github.com/opencenter/openCenter-sprout/internal/core/syncjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 )
 
@@ -26,30 +32,40 @@ type OutboxMessage struct {
 }
 
 type Memory struct {
-	mu          sync.RWMutex
-	sites       map[string]site.Site
-	agents      map[string]site.Agent
-	machines    map[string]machine.Machine
-	discoveries map[string]discovery.Record
-	artifacts   map[string]provisioning.Artifact
-	images      map[string]provisioning.Image
-	profiles    map[string]provisioning.Profile
-	workflows   map[string]workflow.Run
-	workflowEvt []workflow.Event
-	audits      []audit.Event
-	outbox      []OutboxMessage
+	mu              sync.RWMutex
+	sites           map[string]site.Site
+	agents          map[string]site.Agent
+	machines        map[string]machine.Machine
+	discoveries     map[string]discovery.Record
+	artifacts       map[string]provisioning.Artifact
+	images          map[string]provisioning.Image
+	profiles        map[string]provisioning.Profile
+	approvals       map[string]approval.Record
+	executions      map[string]day2.Execution
+	evidence        []evidence.Record
+	policies        []policy.Decision
+	integrationJobs map[string]integrationjob.Job
+	syncJobs        map[string]syncjob.Job
+	workflows       map[string]workflow.Run
+	workflowEvt     []workflow.Event
+	audits          []audit.Event
+	outbox          []OutboxMessage
 }
 
 func NewMemory() *Memory {
 	return &Memory{
-		sites:       map[string]site.Site{},
-		agents:      map[string]site.Agent{},
-		machines:    map[string]machine.Machine{},
-		discoveries: map[string]discovery.Record{},
-		artifacts:   map[string]provisioning.Artifact{},
-		images:      map[string]provisioning.Image{},
-		profiles:    map[string]provisioning.Profile{},
-		workflows:   map[string]workflow.Run{},
+		sites:           map[string]site.Site{},
+		agents:          map[string]site.Agent{},
+		machines:        map[string]machine.Machine{},
+		discoveries:     map[string]discovery.Record{},
+		artifacts:       map[string]provisioning.Artifact{},
+		images:          map[string]provisioning.Image{},
+		profiles:        map[string]provisioning.Profile{},
+		approvals:       map[string]approval.Record{},
+		executions:      map[string]day2.Execution{},
+		integrationJobs: map[string]integrationjob.Job{},
+		syncJobs:        map[string]syncjob.Job{},
+		workflows:       map[string]workflow.Run{},
 	}
 }
 

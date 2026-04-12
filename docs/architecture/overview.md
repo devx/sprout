@@ -79,4 +79,4 @@ This combination supports a clean split between durable intent and asynchronous 
 
 The initial target is a local and small-scale deployment model using container-friendly services and direct binaries. Kubernetes remains an optional later deployment topology, not a prerequisite for the first usable platform.
 
-See [Deployment](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/docs/architecture/deployment.md) for more detail.
+See [Deployment](/docs/architecture/deployment.md) for more detail.

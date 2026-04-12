@@ -30,3 +30,47 @@ services:
       - "8082:8082"
     volumes:
       - ./deploy/keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
+
+  sprout-api:
+    build:
+      context: .
+      dockerfile: build/Containerfile.api
+    environment:
+      SPROUT_HTTP_ADDR: ":8080"
+      SPROUT_LOG_LEVEL: info
+      SPROUT_POSTGRES_URL: "postgres://sprout:sprout@postgres:5432/sprout?sslmode=disable"
+      SPROUT_POSTGRES_AUTO_MIGRATE: "true"
+      SPROUT_NATS_URL: "nats://nats:4222"
+      SPROUT_OIDC_ISSUER_URL: "http://keycloak:8082/realms/sprout"
+      SPROUT_OIDC_AUDIENCE: sprout-api
+      SPROUT_AGENT_REGISTRATION_TOKEN: sprout-registration-token
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_started
+      keycloak:
+        condition: service_started
+
+  sprout-site-agent:
+    build:
+      context: .
+      dockerfile: build/Containerfile.site-agent
+    environment:
+      SPROUT_API_URL: "http://sprout-api:8080"
+      SPROUT_AGENT_HTTP_ADDR: ":8081"
+      SPROUT_SITE_ID: "site-local-dev"
+      SPROUT_AGENT_NAME: sprout-agent
+      SPROUT_AGENT_VERSION: "0.1.0"
+      SPROUT_NATS_URL: "nats://nats:4222"
+      SPROUT_LOG_LEVEL: info
+      SPROUT_AGENT_REGISTRATION_TOKEN: sprout-registration-token
+    ports:
+      - "8081:8081"
+    depends_on:
+      sprout-api:
+        condition: service_started
+      nats:
+        condition: service_started

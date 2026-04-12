@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
@@ -96,7 +97,7 @@ func TestCommissionRequestCreatesPendingWorkflowAuditAndOutbox(t *testing.T) {
 	if len(messages) != 1 {
 		t.Fatalf("expected 1 pending outbox message, got %d", len(messages))
 	}
-	expectedSubject := messaging.SiteAssignmentSubject("lab-a")
+	expectedSubject := messaging.SiteAgentAssignmentSubject("lab-a", run.AssignedAgentID)
 	if messages[0].Subject != expectedSubject {
 		t.Fatalf("expected subject %q, got %q", expectedSubject, messages[0].Subject)
 	}
@@ -711,5 +712,102 @@ func TestImageWorkflowRejectsMachineWithoutVirtualMediaCapability(t *testing.T) 
 	}
 	if !strings.Contains(err.Error(), "virtual-media") {
 		t.Fatalf("expected virtual-media validation error, got %v", err)
+	}
+}
+
+func TestWorkflowAssignmentTargetsMostRecentCapableAgent(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	olderAgent, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-old",
+		Version:      "0.1.0",
+		Capabilities: []string{"commission"},
+	}, "sprout-registration-token")
+	if err != nil {
+		t.Fatalf("register older agent: %v", err)
+	}
+	newerAgent, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-new",
+		Version:      "0.1.0",
+		Capabilities: []string{"commission"},
+	}, "sprout-registration-token")
+	if err != nil {
+		t.Fatalf("register newer agent: %v", err)
+	}
+	olderAgent.LastHeartbeatAt = time.Now().UTC().Add(-2 * time.Minute)
+	olderAgent.UpdatedAt = olderAgent.LastHeartbeatAt
+	if err := memStore.UpdateAgent(ctx, olderAgent); err != nil {
+		t.Fatalf("update older agent: %v", err)
+	}
+	newerAgent.LastHeartbeatAt = time.Now().UTC()
+	newerAgent.UpdatedAt = newerAgent.LastHeartbeatAt
+	if err := memStore.UpdateAgent(ctx, newerAgent); err != nil {
+		t.Fatalf("update newer agent: %v", err)
+	}
+
+	host, err := svc.CreateMachine(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateDiscovered,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	run, err := svc.StartWorkflow(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, StartWorkflowInput{
+		MachineID: host.ID,
+		Type:      workflow.TypeCommission,
+		Reason:    "commission",
+	})
+	if err != nil {
+		t.Fatalf("start workflow: %v", err)
+	}
+	if run.AssignedAgentID != newerAgent.ID {
+		t.Fatalf("expected workflow assigned to %s, got %s", newerAgent.ID, run.AssignedAgentID)
+	}
+
+	messages, err := memStore.PendingOutbox(ctx)
+	if err != nil {
+		t.Fatalf("pending outbox: %v", err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected 1 pending outbox message, got %d", len(messages))
+	}
+	if !strings.Contains(messages[0].Subject, newerAgent.ID) {
+		t.Fatalf("expected targeted assignment subject to include agent id %s, got %s", newerAgent.ID, messages[0].Subject)
+	}
+
+	envelope, err := messaging.DecodeEnvelope[messaging.Assignment](messages[0].Payload)
+	if err != nil {
+		t.Fatalf("decode assignment envelope: %v", err)
+	}
+	if envelope.Metadata.AgentID != newerAgent.ID {
+		t.Fatalf("expected envelope agent id %s, got %s", newerAgent.ID, envelope.Metadata.AgentID)
 	}
 }

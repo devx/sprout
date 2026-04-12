@@ -4,15 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/opencenter/openCenter-sprout/internal/app/controlplane"
+	"github.com/opencenter/openCenter-sprout/internal/core/approval"
+	"github.com/opencenter/openCenter-sprout/internal/core/day2"
+	"github.com/opencenter/openCenter-sprout/internal/core/integrationjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
 	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
+	"github.com/opencenter/openCenter-sprout/internal/core/syncjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
+	"github.com/opencenter/openCenter-sprout/internal/platform/observability"
 )
 
 var errUnauthorized = errors.New("unauthorized")
@@ -24,12 +32,24 @@ type Verifier interface {
 type Config struct {
 	Verifier          Verifier
 	RegistrationToken string
+	Metrics           *observability.Metrics
 }
 
 type actorKey struct{}
+type requestIDKey struct{}
 
 func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 	router := chi.NewRouter()
+	metrics := cfg.Metrics
+	if metrics == nil {
+		metrics = observability.NewMetrics()
+	}
+	router.Use(observabilityMiddleware(metrics))
+
+	router.Get("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = w.Write([]byte(metrics.RenderPrometheus()))
+	})
 
 	router.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
@@ -334,7 +354,7 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 			writeJSON(w, http.StatusOK, map[string]any{"items": items})
 		})
 		r.Get("/v1/workflows/{workflowId}", func(w http.ResponseWriter, r *http.Request) {
-			item, err := service.GetWorkflow(r.Context(), chi.URLParam(r, "workflowId"))
+			item, err := service.GetWorkflowAuthorized(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "workflowId"))
 			if err != nil {
 				writeControlPlaneError(w, err)
 				return
@@ -380,6 +400,193 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Get("/v1/day2-actions", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListDay2Actions(r.Context(), actorFromContext(r.Context()))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Get("/v1/action-executions", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListActionExecutions(r.Context(), actorFromContext(r.Context()), r.URL.Query().Get("machineId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Post("/v1/action-executions", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				MachineID  string `json:"machineId"`
+				Action     string `json:"action"`
+				Reason     string `json:"reason"`
+				ApprovalID string `json:"approvalId"`
+				Command    string `json:"command"`
+				ImageRef   string `json:"imageRef"`
+				ProfileRef string `json:"profileRef"`
+			}
+			if !decodeJSON(w, r, &req) {
+				return
+			}
+			item, err := service.ExecuteAction(r.Context(), actorFromContext(r.Context()), controlplane.ExecuteActionInput{
+				MachineID:  req.MachineID,
+				Action:     day2.ActionName(req.Action),
+				Reason:     req.Reason,
+				ApprovalID: req.ApprovalID,
+				Command:    req.Command,
+				ImageRef:   req.ImageRef,
+				ProfileRef: req.ProfileRef,
+			})
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, item)
+		})
+		r.Get("/v1/action-executions/{executionId}", func(w http.ResponseWriter, r *http.Request) {
+			item, err := service.GetActionExecution(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "executionId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, item)
+		})
+		r.Get("/v1/action-executions/{executionId}/evidence", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListEvidence(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "executionId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Get("/v1/approvals", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListApprovals(r.Context(), actorFromContext(r.Context()), r.URL.Query().Get("machineId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Post("/v1/approvals", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				MachineID string `json:"machineId"`
+				Action    string `json:"action"`
+				Decision  string `json:"decision"`
+				Reason    string `json:"reason"`
+			}
+			if !decodeJSON(w, r, &req) {
+				return
+			}
+			item, err := service.CreateApproval(r.Context(), actorFromContext(r.Context()), controlplane.CreateApprovalInput{
+				MachineID: req.MachineID,
+				Action:    day2.ActionName(req.Action),
+				Decision:  approval.Decision(req.Decision),
+				Reason:    req.Reason,
+			})
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, item)
+		})
+		r.Get("/v1/policy-decisions", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListPolicyDecisions(r.Context(), actorFromContext(r.Context()), r.URL.Query().Get("machineId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Get("/v1/sync-jobs", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListSyncJobs(r.Context(), actorFromContext(r.Context()), r.URL.Query().Get("siteId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Post("/v1/sync-jobs", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				SiteID      string `json:"siteId"`
+				ArtifactRef string `json:"artifactRef"`
+				Mode        string `json:"mode"`
+			}
+			if !decodeJSON(w, r, &req) {
+				return
+			}
+			item, err := service.CreateSyncJob(r.Context(), actorFromContext(r.Context()), controlplane.CreateSyncJobInput{
+				SiteID:      req.SiteID,
+				ArtifactRef: req.ArtifactRef,
+				Mode:        syncjob.Mode(req.Mode),
+			})
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, item)
+		})
+		r.Get("/v1/sync-jobs/{jobId}", func(w http.ResponseWriter, r *http.Request) {
+			item, err := service.GetSyncJob(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "jobId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, item)
+		})
+		r.Get("/v1/integration-jobs", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListIntegrationJobs(r.Context(), actorFromContext(r.Context()), r.URL.Query().Get("siteId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Post("/v1/integration-jobs", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Name      string `json:"name"`
+				SiteID    string `json:"siteId"`
+				MachineID string `json:"machineId"`
+				Kind      string `json:"kind"`
+				Provider  string `json:"provider"`
+				Endpoint  string `json:"endpoint"`
+			}
+			if !decodeJSON(w, r, &req) {
+				return
+			}
+			item, err := service.CreateIntegrationJob(r.Context(), actorFromContext(r.Context()), controlplane.CreateIntegrationJobInput{
+				Name:      req.Name,
+				SiteID:    req.SiteID,
+				MachineID: req.MachineID,
+				Kind:      integrationjob.Kind(req.Kind),
+				Provider:  integrationjob.Provider(req.Provider),
+				Endpoint:  req.Endpoint,
+			})
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, item)
+		})
+		r.Get("/v1/integration-jobs/{jobId}", func(w http.ResponseWriter, r *http.Request) {
+			item, err := service.GetIntegrationJob(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "jobId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, item)
+		})
+		r.Post("/v1/integration-jobs/{jobId}/actions/run", func(w http.ResponseWriter, r *http.Request) {
+			item, err := service.RunIntegrationJob(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "jobId"))
+			if item.Kind != "" {
+				metrics.RecordIntegrationJobRun(string(item.Kind), string(item.Provider), string(item.Status))
+			}
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusAccepted, item)
 		})
 	})
 
@@ -441,6 +648,11 @@ func actorFromContext(ctx context.Context) controlplane.Actor {
 	return value
 }
 
+func requestIDFromContext(ctx context.Context) string {
+	value, _ := ctx.Value(requestIDKey{}).(string)
+	return value
+}
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 	if err := json.NewDecoder(r.Body).Decode(target); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -469,4 +681,43 @@ func writeJSON(w http.ResponseWriter, code int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func observabilityMiddleware(metrics *observability.Metrics) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requestID := uuid.NewString()
+			ctx := context.WithValue(r.Context(), requestIDKey{}, requestID)
+			w.Header().Set("X-Request-Id", requestID)
+
+			recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			startedAt := time.Now()
+			next.ServeHTTP(recorder, r.WithContext(ctx))
+
+			pattern := r.URL.Path
+			if routeContext := chi.RouteContext(ctx); routeContext != nil {
+				if routePattern := routeContext.RoutePattern(); routePattern != "" {
+					pattern = routePattern
+				}
+			}
+			metrics.RecordHTTPRequest(r.Method, pattern, recorder.status)
+			slog.Info("http request completed",
+				"request_id", requestIDFromContext(ctx),
+				"method", r.Method,
+				"path", pattern,
+				"status", recorder.status,
+				"duration_ms", time.Since(startedAt).Milliseconds(),
+			)
+		})
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
 }

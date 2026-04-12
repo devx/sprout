@@ -33,6 +33,12 @@ func NewRootCommand(cfg Config) *cobra.Command {
 		newMachinesCommand(cfg, client),
 		newWorkflowsCommand(cfg, client),
 		newDiscoveriesCommand(cfg, client),
+		newDay2ActionsCommand(cfg, client),
+		newActionExecutionsCommand(cfg, client),
+		newApprovalsCommand(cfg, client),
+		newPolicyDecisionsCommand(cfg, client),
+		newSyncJobsCommand(cfg, client),
+		newIntegrationJobsCommand(cfg, client),
 		newAuditCommand(cfg, client),
 	)
 	return root
@@ -274,7 +280,105 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 	}
 	release.Flags().String("reason", "", "release reason")
 
-	cmd.AddCommand(create, list, get, commission, provision, image, powerOn, powerOff, powerCycle, bootSource, release)
+	reboot := &cobra.Command{
+		Use:   "reboot <machine-id>",
+		Short: "Run the day-2 reboot action",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reason, _ := cmd.Flags().GetString("reason")
+			approvalID, _ := cmd.Flags().GetString("approval-id")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/action-executions", map[string]string{
+				"machineId":  args[0],
+				"action":     "reboot",
+				"reason":     reason,
+				"approvalId": approvalID,
+			}, cmd.OutOrStdout())
+		},
+	}
+	reboot.Flags().String("reason", "", "reboot reason")
+	reboot.Flags().String("approval-id", "", "approval id")
+
+	reprovision := &cobra.Command{
+		Use:   "reprovision <machine-id>",
+		Short: "Run the day-2 reprovision action",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reason, _ := cmd.Flags().GetString("reason")
+			approvalID, _ := cmd.Flags().GetString("approval-id")
+			imageRef, _ := cmd.Flags().GetString("image-ref")
+			profileRef, _ := cmd.Flags().GetString("profile-ref")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/action-executions", map[string]string{
+				"machineId":  args[0],
+				"action":     "reprovision",
+				"reason":     reason,
+				"approvalId": approvalID,
+				"imageRef":   imageRef,
+				"profileRef": profileRef,
+			}, cmd.OutOrStdout())
+		},
+	}
+	reprovision.Flags().String("reason", "", "reprovision reason")
+	reprovision.Flags().String("approval-id", "", "approval id")
+	reprovision.Flags().String("image-ref", "", "image ref")
+	reprovision.Flags().String("profile-ref", "", "profile ref")
+	_ = reprovision.MarkFlagRequired("approval-id")
+	_ = reprovision.MarkFlagRequired("image-ref")
+	_ = reprovision.MarkFlagRequired("profile-ref")
+
+	maintenanceEnter := &cobra.Command{
+		Use:   "maintenance-enter <machine-id>",
+		Short: "Enter maintenance mode",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reason, _ := cmd.Flags().GetString("reason")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/action-executions", map[string]string{
+				"machineId": args[0],
+				"action":    "maintenance-enter",
+				"reason":    reason,
+			}, cmd.OutOrStdout())
+		},
+	}
+	maintenanceEnter.Flags().String("reason", "", "maintenance reason")
+
+	maintenanceExit := &cobra.Command{
+		Use:   "maintenance-exit <machine-id>",
+		Short: "Exit maintenance mode",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reason, _ := cmd.Flags().GetString("reason")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/action-executions", map[string]string{
+				"machineId": args[0],
+				"action":    "maintenance-exit",
+				"reason":    reason,
+			}, cmd.OutOrStdout())
+		},
+	}
+	maintenanceExit.Flags().String("reason", "", "maintenance exit reason")
+
+	remoteTask := &cobra.Command{
+		Use:   "remote-task <machine-id>",
+		Short: "Run a bounded remote task",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reason, _ := cmd.Flags().GetString("reason")
+			approvalID, _ := cmd.Flags().GetString("approval-id")
+			command, _ := cmd.Flags().GetString("command")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/action-executions", map[string]string{
+				"machineId":  args[0],
+				"action":     "remote-task",
+				"reason":     reason,
+				"approvalId": approvalID,
+				"command":    command,
+			}, cmd.OutOrStdout())
+		},
+	}
+	remoteTask.Flags().String("reason", "", "remote task reason")
+	remoteTask.Flags().String("approval-id", "", "approval id")
+	remoteTask.Flags().String("command", "", "bounded command to run")
+	_ = remoteTask.MarkFlagRequired("approval-id")
+	_ = remoteTask.MarkFlagRequired("command")
+
+	cmd.AddCommand(create, list, get, commission, provision, image, powerOn, powerOff, powerCycle, bootSource, release, reboot, reprovision, maintenanceEnter, maintenanceExit, remoteTask)
 	return cmd
 }
 
@@ -503,6 +607,226 @@ func newAuditCommand(cfg Config, client *http.Client) *cobra.Command {
 		},
 	}
 	cmd.AddCommand(list)
+	return cmd
+}
+
+func newDay2ActionsCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "day2-actions"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List registered day-2 actions",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/day2-actions", nil, cmd.OutOrStdout())
+		},
+	}
+	cmd.AddCommand(list)
+	return cmd
+}
+
+func newActionExecutionsCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "action-executions"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List action executions",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			machineID, _ := cmd.Flags().GetString("machine-id")
+			path := "/v1/action-executions"
+			if machineID != "" {
+				path += "?machineId=" + machineID
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, cmd.OutOrStdout())
+		},
+	}
+	list.Flags().String("machine-id", "", "filter by machine id")
+	get := &cobra.Command{
+		Use:   "get <execution-id>",
+		Short: "Get one action execution",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/action-executions/"+args[0], nil, cmd.OutOrStdout())
+		},
+	}
+	evidence := &cobra.Command{
+		Use:   "evidence <execution-id>",
+		Short: "List evidence for one action execution",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/action-executions/"+args[0]+"/evidence", nil, cmd.OutOrStdout())
+		},
+	}
+	cmd.AddCommand(list, get, evidence)
+	return cmd
+}
+
+func newApprovalsCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "approvals"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List approvals",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			machineID, _ := cmd.Flags().GetString("machine-id")
+			path := "/v1/approvals"
+			if machineID != "" {
+				path += "?machineId=" + machineID
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, cmd.OutOrStdout())
+		},
+	}
+	list.Flags().String("machine-id", "", "filter by machine id")
+	create := &cobra.Command{
+		Use:   "create",
+		Short: "Create an approval for a day-2 action",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			machineID, _ := cmd.Flags().GetString("machine-id")
+			action, _ := cmd.Flags().GetString("action")
+			decision, _ := cmd.Flags().GetString("decision")
+			reason, _ := cmd.Flags().GetString("reason")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/approvals", map[string]string{
+				"machineId": machineID,
+				"action":    action,
+				"decision":  decision,
+				"reason":    reason,
+			}, cmd.OutOrStdout())
+		},
+	}
+	create.Flags().String("machine-id", "", "machine id")
+	create.Flags().String("action", "", "day-2 action name")
+	create.Flags().String("decision", "approved", "approval decision")
+	create.Flags().String("reason", "", "approval reason")
+	_ = create.MarkFlagRequired("machine-id")
+	_ = create.MarkFlagRequired("action")
+	cmd.AddCommand(list, create)
+	return cmd
+}
+
+func newPolicyDecisionsCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "policy-decisions"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List policy decisions",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			machineID, _ := cmd.Flags().GetString("machine-id")
+			path := "/v1/policy-decisions"
+			if machineID != "" {
+				path += "?machineId=" + machineID
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, cmd.OutOrStdout())
+		},
+	}
+	list.Flags().String("machine-id", "", "filter by machine id")
+	cmd.AddCommand(list)
+	return cmd
+}
+
+func newSyncJobsCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "sync-jobs"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List artifact sync jobs",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			siteID, _ := cmd.Flags().GetString("site-id")
+			path := "/v1/sync-jobs"
+			if siteID != "" {
+				path += "?siteId=" + siteID
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, cmd.OutOrStdout())
+		},
+	}
+	list.Flags().String("site-id", "", "filter by site id")
+	get := &cobra.Command{
+		Use:   "get <job-id>",
+		Short: "Get one sync job",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/sync-jobs/"+args[0], nil, cmd.OutOrStdout())
+		},
+	}
+	create := &cobra.Command{
+		Use:   "create",
+		Short: "Create an artifact sync job",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			siteID, _ := cmd.Flags().GetString("site-id")
+			artifactRef, _ := cmd.Flags().GetString("artifact-ref")
+			mode, _ := cmd.Flags().GetString("mode")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/sync-jobs", map[string]string{
+				"siteId":      siteID,
+				"artifactRef": artifactRef,
+				"mode":        mode,
+			}, cmd.OutOrStdout())
+		},
+	}
+	create.Flags().String("site-id", "", "site id")
+	create.Flags().String("artifact-ref", "", "artifact ref")
+	create.Flags().String("mode", "preseed", "sync mode")
+	_ = create.MarkFlagRequired("site-id")
+	_ = create.MarkFlagRequired("artifact-ref")
+	cmd.AddCommand(list, get, create)
+	return cmd
+}
+
+func newIntegrationJobsCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "integration-jobs"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List integration jobs",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			siteID, _ := cmd.Flags().GetString("site-id")
+			path := "/v1/integration-jobs"
+			if siteID != "" {
+				path += "?siteId=" + siteID
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, cmd.OutOrStdout())
+		},
+	}
+	list.Flags().String("site-id", "", "filter by site id")
+	get := &cobra.Command{
+		Use:   "get <job-id>",
+		Short: "Get one integration job",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/integration-jobs/"+args[0], nil, cmd.OutOrStdout())
+		},
+	}
+	create := &cobra.Command{
+		Use:   "create",
+		Short: "Create an integration job",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			name, _ := cmd.Flags().GetString("name")
+			siteID, _ := cmd.Flags().GetString("site-id")
+			machineID, _ := cmd.Flags().GetString("machine-id")
+			kind, _ := cmd.Flags().GetString("kind")
+			provider, _ := cmd.Flags().GetString("provider")
+			endpoint, _ := cmd.Flags().GetString("endpoint")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/integration-jobs", map[string]string{
+				"name":      name,
+				"siteId":    siteID,
+				"machineId": machineID,
+				"kind":      kind,
+				"provider":  provider,
+				"endpoint":  endpoint,
+			}, cmd.OutOrStdout())
+		},
+	}
+	create.Flags().String("name", "", "integration job name")
+	create.Flags().String("site-id", "", "site id")
+	create.Flags().String("machine-id", "", "machine id filter")
+	create.Flags().String("kind", "", "integration kind")
+	create.Flags().String("provider", "", "integration provider")
+	create.Flags().String("endpoint", "", "remote endpoint")
+	_ = create.MarkFlagRequired("name")
+	_ = create.MarkFlagRequired("site-id")
+	_ = create.MarkFlagRequired("kind")
+	_ = create.MarkFlagRequired("provider")
+	_ = create.MarkFlagRequired("endpoint")
+	run := &cobra.Command{
+		Use:   "run <job-id>",
+		Short: "Run an integration job now",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/integration-jobs/"+args[0]+"/actions/run", nil, cmd.OutOrStdout())
+		},
+	}
+	cmd.AddCommand(list, get, create, run)
 	return cmd
 }
 

@@ -5,16 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/opencenter/openCenter-sprout/internal/core/approval"
 	"github.com/opencenter/openCenter-sprout/internal/core/audit"
+	"github.com/opencenter/openCenter-sprout/internal/core/day2"
 	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
+	"github.com/opencenter/openCenter-sprout/internal/core/evidence"
+	"github.com/opencenter/openCenter-sprout/internal/core/integrationjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/policy"
 	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
+	"github.com/opencenter/openCenter-sprout/internal/core/syncjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
@@ -53,6 +60,26 @@ type repository interface {
 	GetProfileByRef(ctx context.Context, ref string) (provisioning.Profile, error)
 	GetProfile(ctx context.Context, id string) (provisioning.Profile, error)
 	ListProfiles(ctx context.Context) ([]provisioning.Profile, error)
+	CreateApproval(ctx context.Context, item approval.Record) error
+	GetApproval(ctx context.Context, id string) (approval.Record, error)
+	ListApprovals(ctx context.Context, machineID string) ([]approval.Record, error)
+	CreateActionExecution(ctx context.Context, item day2.Execution) error
+	GetActionExecution(ctx context.Context, id string) (day2.Execution, error)
+	GetActionExecutionByWorkflowID(ctx context.Context, workflowID string) (day2.Execution, error)
+	UpdateActionExecution(ctx context.Context, item day2.Execution) error
+	ListActionExecutions(ctx context.Context, machineID string) ([]day2.Execution, error)
+	CreateEvidence(ctx context.Context, item evidence.Record) error
+	ListEvidence(ctx context.Context, executionID string) ([]evidence.Record, error)
+	CreatePolicyDecision(ctx context.Context, item policy.Decision) error
+	ListPolicyDecisions(ctx context.Context, machineID string) ([]policy.Decision, error)
+	CreateIntegrationJob(ctx context.Context, item integrationjob.Job) error
+	GetIntegrationJob(ctx context.Context, id string) (integrationjob.Job, error)
+	UpdateIntegrationJob(ctx context.Context, item integrationjob.Job) error
+	ListIntegrationJobs(ctx context.Context, siteID string) ([]integrationjob.Job, error)
+	CreateSyncJob(ctx context.Context, item syncjob.Job) error
+	GetSyncJob(ctx context.Context, id string) (syncjob.Job, error)
+	UpdateSyncJob(ctx context.Context, item syncjob.Job) error
+	ListSyncJobs(ctx context.Context, siteID string) ([]syncjob.Job, error)
 	CreateWorkflow(ctx context.Context, item workflow.Run) error
 	GetWorkflow(ctx context.Context, id string) (workflow.Run, error)
 	UpdateWorkflow(ctx context.Context, item workflow.Run) error
@@ -67,6 +94,7 @@ type repository interface {
 
 type Config struct {
 	RoleMappings map[string]auth.Role
+	HTTPClient   *http.Client
 }
 
 type Service struct {
@@ -75,8 +103,9 @@ type Service struct {
 }
 
 type Actor struct {
-	Subject string
-	Role    auth.Role
+	Subject   string
+	Role      auth.Role
+	SiteRoles map[string]auth.Role
 }
 
 type CreateSiteInput struct {
@@ -100,6 +129,8 @@ type StartWorkflowInput struct {
 	MachineID   string
 	Type        workflow.Type
 	Reason      string
+	Action      string
+	Command     string
 	ImageRef    string
 	ProfileRef  string
 	BootSource  machine.BootSource
@@ -138,7 +169,17 @@ type CreateProfileInput struct {
 	CloudConfigTemplate string
 }
 
+type CreateIntegrationJobInput struct {
+	Name      string
+	SiteID    string
+	MachineID string
+	Kind      integrationjob.Kind
+	Provider  integrationjob.Provider
+	Endpoint  string
+}
+
 const staleHeartbeatThreshold = 5 * time.Minute
+const workflowLeaseTTL = 2 * time.Minute
 
 func NewService(repo repository, cfg Config) *Service {
 	return &Service{repo: repo, cfg: cfg}
@@ -146,23 +187,33 @@ func NewService(repo repository, cfg Config) *Service {
 
 func (s *Service) ResolveActor(claims auth.Claims) Actor {
 	return Actor{
-		Subject: claims.Subject,
-		Role:    auth.ResolveRole(claims, s.cfg.RoleMappings),
+		Subject:   claims.Subject,
+		Role:      auth.ResolveRole(claims, s.cfg.RoleMappings),
+		SiteRoles: auth.ResolveSiteRoles(claims),
 	}
 }
 
 func (s *Service) ListSites(ctx context.Context, actor Actor) ([]site.Site, error) {
-	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+	items, err := s.repo.ListSites(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items = s.filterSitesByActor(actor, items)
+	if len(items) == 0 && !auth.Allowed(actor.Role, auth.PermissionRead) {
 		return nil, ErrForbidden
 	}
-	return s.repo.ListSites(ctx)
+	return items, nil
 }
 
 func (s *Service) GetSite(ctx context.Context, actor Actor, siteID string) (site.Site, error) {
-	if !auth.Allowed(actor.Role, auth.PermissionRead) {
-		return site.Site{}, ErrForbidden
+	item, err := s.repo.GetSite(ctx, siteID)
+	if err != nil {
+		return site.Site{}, err
 	}
-	return s.repo.GetSite(ctx, siteID)
+	if err := s.requireSitePermission(actor, item.ID, auth.PermissionRead); err != nil {
+		return site.Site{}, err
+	}
+	return item, nil
 }
 
 func (s *Service) CreateSite(ctx context.Context, actor Actor, input CreateSiteInput) (site.Site, error) {
@@ -192,8 +243,8 @@ func (s *Service) CreateSite(ctx context.Context, actor Actor, input CreateSiteI
 }
 
 func (s *Service) CreateMachine(ctx context.Context, actor Actor, input CreateMachineInput) (machine.Machine, error) {
-	if !auth.Allowed(actor.Role, auth.PermissionWrite) {
-		return machine.Machine{}, ErrForbidden
+	if err := s.requireSitePermission(actor, input.SiteID, auth.PermissionWrite); err != nil {
+		return machine.Machine{}, err
 	}
 	if _, err := s.repo.GetSite(ctx, input.SiteID); err != nil {
 		return machine.Machine{}, fmt.Errorf("get site: %w", err)
@@ -339,25 +390,35 @@ func (s *Service) GetProfile(ctx context.Context, actor Actor, profileID string)
 }
 
 func (s *Service) ListMachines(ctx context.Context, actor Actor, siteID string) ([]machine.Machine, error) {
+	if siteID != "" {
+		if err := s.requireSitePermission(actor, siteID, auth.PermissionRead); err != nil {
+			return nil, err
+		}
+		return s.repo.ListMachines(ctx, siteID)
+	}
 	if !auth.Allowed(actor.Role, auth.PermissionRead) {
 		return nil, ErrForbidden
 	}
-	return s.repo.ListMachines(ctx, siteID)
+	return s.repo.ListMachines(ctx, "")
 }
 
 func (s *Service) GetMachine(ctx context.Context, actor Actor, machineID string) (machine.Machine, error) {
-	if !auth.Allowed(actor.Role, auth.PermissionRead) {
-		return machine.Machine{}, ErrForbidden
+	item, err := s.repo.GetMachine(ctx, machineID)
+	if err != nil {
+		return machine.Machine{}, err
 	}
-	return s.repo.GetMachine(ctx, machineID)
+	if err := s.requireSitePermission(actor, item.SiteID, auth.PermissionRead); err != nil {
+		return machine.Machine{}, err
+	}
+	return item, nil
 }
 
 func (s *Service) UpdateMachine(ctx context.Context, actor Actor, machineID string, input CreateMachineInput) (machine.Machine, error) {
-	if !auth.Allowed(actor.Role, auth.PermissionWrite) {
-		return machine.Machine{}, ErrForbidden
-	}
 	item, err := s.repo.GetMachine(ctx, machineID)
 	if err != nil {
+		return machine.Machine{}, err
+	}
+	if err := s.requireSitePermission(actor, item.SiteID, auth.PermissionWrite); err != nil {
 		return machine.Machine{}, err
 	}
 	if input.Hostname != "" {
@@ -389,13 +450,14 @@ func (s *Service) RegisterAgent(ctx context.Context, token string, input Registe
 		return site.Agent{}, fmt.Errorf("get site: %w", err)
 	}
 	now := time.Now().UTC()
+	agentID := uuid.NewString()
 	item := site.Agent{
-		ID:           uuid.NewString(),
+		ID:           agentID,
 		SiteID:       siteRecord.ID,
 		SiteSlug:     siteRecord.Slug,
 		AgentName:    input.AgentName,
 		Version:      input.Version,
-		Subject:      messaging.SiteAssignmentSubject(siteRecord.Slug),
+		Subject:      messaging.SiteAgentAssignmentSubject(siteRecord.Slug, agentID),
 		Status:       site.AgentStatusRegistered,
 		Capabilities: append([]string(nil), input.Capabilities...),
 		CreatedAt:    now,
@@ -424,26 +486,36 @@ func (s *Service) RegisterAgent(ctx context.Context, token string, input Registe
 }
 
 func (s *Service) ListAgents(ctx context.Context, actor Actor, siteID string) ([]site.Agent, error) {
+	if siteID != "" {
+		if err := s.requireSitePermission(actor, siteID, auth.PermissionRead); err != nil {
+			return nil, err
+		}
+		return s.repo.ListAgents(ctx, siteID)
+	}
 	if !auth.Allowed(actor.Role, auth.PermissionRead) {
 		return nil, ErrForbidden
 	}
-	return s.repo.ListAgents(ctx, siteID)
+	return s.repo.ListAgents(ctx, "")
 }
 
 func (s *Service) GetAgent(ctx context.Context, actor Actor, agentID string) (site.Agent, error) {
-	if !auth.Allowed(actor.Role, auth.PermissionRead) {
-		return site.Agent{}, ErrForbidden
+	item, err := s.repo.GetAgent(ctx, agentID)
+	if err != nil {
+		return site.Agent{}, err
 	}
-	return s.repo.GetAgent(ctx, agentID)
+	if err := s.requireSitePermission(actor, item.SiteID, auth.PermissionRead); err != nil {
+		return site.Agent{}, err
+	}
+	return item, nil
 }
 
 func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWorkflowInput) (workflow.Run, error) {
-	if !auth.Allowed(actor.Role, auth.PermissionOperate) {
-		return workflow.Run{}, ErrForbidden
-	}
 	host, err := s.repo.GetMachine(ctx, input.MachineID)
 	if err != nil {
 		return workflow.Run{}, fmt.Errorf("get machine: %w", err)
+	}
+	if err := s.requireSitePermission(actor, host.SiteID, auth.PermissionOperate); err != nil {
+		return workflow.Run{}, err
 	}
 	siteRecord, err := s.repo.GetSite(ctx, host.SiteID)
 	if err != nil {
@@ -452,7 +524,8 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 	if err := validateBMCWorkflow(host, input); err != nil {
 		return workflow.Run{}, err
 	}
-	if err := s.ensureCapableAgent(ctx, siteRecord.ID, input.Type); err != nil {
+	selectedAgent, err := s.selectCapableAgent(ctx, siteRecord.ID, input.Type, input.Action)
+	if err != nil {
 		return workflow.Run{}, err
 	}
 	var image *provisioning.Image
@@ -479,15 +552,20 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 	}
 
 	now := time.Now().UTC()
+	leaseExpiresAt := now.Add(workflowLeaseTTL)
 	run := workflow.Run{
-		ID:          uuid.NewString(),
-		MachineID:   host.ID,
-		SiteID:      host.SiteID,
-		Type:        input.Type,
-		Status:      workflow.StatusPending,
-		RequestedBy: actor.Subject,
+		ID:              uuid.NewString(),
+		MachineID:       host.ID,
+		SiteID:          host.SiteID,
+		Type:            input.Type,
+		Status:          workflow.StatusPending,
+		RequestedBy:     actor.Subject,
+		AssignedAgentID: selectedAgent.ID,
+		LeaseExpiresAt:  &leaseExpiresAt,
 		Input: map[string]string{
 			"reason":     input.Reason,
+			"action":     input.Action,
+			"command":    input.Command,
 			"imageRef":   input.ImageRef,
 			"profileRef": input.ProfileRef,
 			"bootSource": string(input.BootSource),
@@ -514,6 +592,7 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 		CorrelationID:  run.ID,
 		IdempotencyKey: messageID,
 		SiteID:         run.SiteID,
+		AgentID:        selectedAgent.ID,
 	}, messaging.Assignment{
 		WorkflowID:  run.ID,
 		MachineID:   run.MachineID,
@@ -531,7 +610,7 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 	}
 	if err := s.repo.AddOutbox(ctx, store.OutboxMessage{
 		ID:        messageID,
-		Subject:   messaging.SiteAssignmentSubject(siteRecord.Slug),
+		Subject:   messaging.SiteAgentAssignmentSubject(siteRecord.Slug, selectedAgent.ID),
 		Payload:   payload,
 		CreatedAt: now,
 	}); err != nil {
@@ -547,10 +626,20 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 }
 
 func (s *Service) ListWorkflows(ctx context.Context, actor Actor, machineID string) ([]workflow.Run, error) {
+	if machineID != "" {
+		host, err := s.repo.GetMachine(ctx, machineID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.requireSitePermission(actor, host.SiteID, auth.PermissionRead); err != nil {
+			return nil, err
+		}
+		return s.repo.ListWorkflows(ctx, machineID)
+	}
 	if !auth.Allowed(actor.Role, auth.PermissionRead) {
 		return nil, ErrForbidden
 	}
-	return s.repo.ListWorkflows(ctx, machineID)
+	return s.repo.ListWorkflows(ctx, "")
 }
 
 func (s *Service) GetWorkflow(ctx context.Context, workflowID string) (workflow.Run, error) {
@@ -558,8 +647,12 @@ func (s *Service) GetWorkflow(ctx context.Context, workflowID string) (workflow.
 }
 
 func (s *Service) ListWorkflowEvents(ctx context.Context, actor Actor, workflowID string) ([]workflow.Event, error) {
-	if !auth.Allowed(actor.Role, auth.PermissionRead) {
-		return nil, ErrForbidden
+	run, err := s.repo.GetWorkflow(ctx, workflowID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireSitePermission(actor, run.SiteID, auth.PermissionRead); err != nil {
+		return nil, err
 	}
 	return s.repo.ListWorkflowEvents(ctx, workflowID)
 }
@@ -572,25 +665,40 @@ func (s *Service) ListAuditEvents(ctx context.Context, actor Actor) ([]audit.Eve
 }
 
 func (s *Service) ListDiscoveries(ctx context.Context, actor Actor, siteID string) ([]discovery.Record, error) {
-	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+	if siteID != "" {
+		if err := s.requireSitePermission(actor, siteID, auth.PermissionRead); err != nil {
+			return nil, err
+		}
+		return s.repo.ListDiscoveries(ctx, siteID)
+	}
+	items, err := s.repo.ListDiscoveries(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	items = s.filterDiscoveriesByActor(actor, items)
+	if len(items) == 0 && !auth.Allowed(actor.Role, auth.PermissionRead) {
 		return nil, ErrForbidden
 	}
-	return s.repo.ListDiscoveries(ctx, siteID)
+	return items, nil
 }
 
 func (s *Service) GetDiscovery(ctx context.Context, actor Actor, discoveryID string) (discovery.Record, error) {
-	if !auth.Allowed(actor.Role, auth.PermissionRead) {
-		return discovery.Record{}, ErrForbidden
+	item, err := s.repo.GetDiscovery(ctx, discoveryID)
+	if err != nil {
+		return discovery.Record{}, err
 	}
-	return s.repo.GetDiscovery(ctx, discoveryID)
+	if err := s.requireSitePermission(actor, item.SiteID, auth.PermissionRead); err != nil {
+		return discovery.Record{}, err
+	}
+	return item, nil
 }
 
 func (s *Service) AcceptDiscovery(ctx context.Context, actor Actor, discoveryID string) (machine.Machine, error) {
-	if !auth.Allowed(actor.Role, auth.PermissionWrite) {
-		return machine.Machine{}, ErrForbidden
-	}
 	record, err := s.repo.GetDiscovery(ctx, discoveryID)
 	if err != nil {
+		return machine.Machine{}, err
+	}
+	if err := s.requireSitePermission(actor, record.SiteID, auth.PermissionWrite); err != nil {
 		return machine.Machine{}, err
 	}
 	if record.Status != discovery.StatusPending {
@@ -677,8 +785,8 @@ func (s *Service) HandleDiscoveryReport(ctx context.Context, report messaging.Di
 }
 
 func (s *Service) GetSiteHealth(ctx context.Context, actor Actor, siteID string) (site.Health, error) {
-	if !auth.Allowed(actor.Role, auth.PermissionRead) {
-		return site.Health{}, ErrForbidden
+	if err := s.requireSitePermission(actor, siteID, auth.PermissionRead); err != nil {
+		return site.Health{}, err
 	}
 	siteRecord, err := s.repo.GetSite(ctx, siteID)
 	if err != nil {
@@ -745,6 +853,15 @@ func (s *Service) Subscribe(bus messaging.Bus) error {
 	}); err != nil {
 		return err
 	}
+	if err := bus.Subscribe(messaging.ArtifactSyncStatusSubject(), func(ctx context.Context, payload []byte) error {
+		update, err := decodeEnvelopePayload[messaging.ArtifactSyncStatus](payload)
+		if err != nil {
+			return err
+		}
+		return s.HandleArtifactSyncStatus(ctx, update)
+	}); err != nil {
+		return err
+	}
 	return bus.Subscribe("sprout.v1.site.*.heartbeats", func(ctx context.Context, payload []byte) error {
 		heartbeat, err := decodeEnvelopePayload[messaging.Heartbeat](payload)
 		if err != nil {
@@ -776,17 +893,24 @@ func (s *Service) HandleWorkflowStatus(ctx context.Context, update messaging.Wor
 	}
 	now := time.Now().UTC()
 	run.Status = update.Status
-	run.AssignedAgentID = update.AgentID
+	if run.AssignedAgentID == "" {
+		run.AssignedAgentID = update.AgentID
+	}
 	run.ResultSummary = update.ResultSummary
 	run.UpdatedAt = now
 	if update.Status == workflow.StatusRunning && run.StartedAt == nil {
 		run.StartedAt = &now
+	}
+	if update.Status == workflow.StatusRunning {
+		leaseExpiresAt := now.Add(workflowLeaseTTL)
+		run.LeaseExpiresAt = &leaseExpiresAt
 	}
 	if update.Status == workflow.StatusSucceeded || update.Status == workflow.StatusFailed {
 		run.CompletedAt = &now
 		if run.StartedAt == nil {
 			run.StartedAt = &now
 		}
+		run.LeaseExpiresAt = nil
 	}
 	if err := s.repo.UpdateWorkflow(ctx, run); err != nil {
 		return err
@@ -837,6 +961,7 @@ func (s *Service) HandleWorkflowStatus(ctx context.Context, update messaging.Wor
 			"type":   string(update.Type),
 		},
 	})
+	_ = s.trackActionExecution(ctx, run, update, now)
 	return nil
 }
 
@@ -854,7 +979,7 @@ func desiredStateForWorkflow(current machine.State, kind workflow.Type) (machine
 			return "", err
 		}
 		return machine.StateProvisioning, nil
-	case workflow.TypePowerOn, workflow.TypePowerOff, workflow.TypePowerCycle, workflow.TypeBootSource:
+	case workflow.TypePowerOn, workflow.TypePowerOff, workflow.TypePowerCycle, workflow.TypeBootSource, workflow.TypeDay2:
 		return current, nil
 	case workflow.TypeRelease:
 		if err := machine.Transition(current, machine.StateReleasing); err != nil {
@@ -891,19 +1016,29 @@ func cloneMap(input map[string]string) map[string]string {
 	return out
 }
 
-func (s *Service) ensureCapableAgent(ctx context.Context, siteID string, kind workflow.Type) error {
+func (s *Service) selectCapableAgent(ctx context.Context, siteID string, kind workflow.Type, action string) (site.Agent, error) {
 	agents, err := s.repo.ListAgents(ctx, siteID)
 	if err != nil {
-		return fmt.Errorf("list agents: %w", err)
+		return site.Agent{}, fmt.Errorf("list agents: %w", err)
 	}
+	var selected *site.Agent
 	for _, agent := range agents {
 		for _, capability := range agent.Capabilities {
-			if capability == string(kind) {
-				return nil
+			if capability == string(kind) || (kind == workflow.TypeDay2 && capability == action) {
+				candidate := agent
+				if selected == nil || candidate.LastHeartbeatAt.After(selected.LastHeartbeatAt) {
+					selected = &candidate
+				}
 			}
 		}
 	}
-	return fmt.Errorf("no capable agent registered for workflow type %s", kind)
+	if selected != nil {
+		return *selected, nil
+	}
+	if kind == workflow.TypeDay2 {
+		return site.Agent{}, fmt.Errorf("no capable agent registered for day2 action %s", action)
+	}
+	return site.Agent{}, fmt.Errorf("no capable agent registered for workflow type %s", kind)
 }
 
 func (s *Service) resolveProvisioningResources(ctx context.Context, imageRef, profileRef string) (*provisioning.Image, *provisioning.Profile, *provisioning.Artifact, error) {
@@ -943,6 +1078,14 @@ func validateBMCWorkflow(host machine.Machine, input StartWorkflowInput) error {
 		}
 		if strings.TrimSpace(input.MediaURL) == "" {
 			return fmt.Errorf("media URL is required for image workflow")
+		}
+		return nil
+	case workflow.TypeDay2:
+		if strings.TrimSpace(input.Action) == "" {
+			return fmt.Errorf("day2 action is required")
+		}
+		if input.Action == string(day2.ActionRemoteTask) && strings.TrimSpace(input.Command) == "" {
+			return fmt.Errorf("remote task command is required")
 		}
 		return nil
 	default:

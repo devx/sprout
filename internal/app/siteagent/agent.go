@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/syncjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/modules/netboot"
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
@@ -31,6 +33,10 @@ type BMCExecutor interface {
 	AttachVirtualMedia(ctx context.Context, endpoint machine.BMC, mediaURL string) error
 }
 
+type TaskRunner interface {
+	Run(ctx context.Context, command string) (string, error)
+}
+
 type AgentConfig struct {
 	AgentID      string
 	AgentName    string
@@ -44,6 +50,7 @@ type AgentConfig struct {
 type Handlers struct {
 	PowerCycler PowerCycler
 	BMCExecutor BMCExecutor
+	TaskRunner  TaskRunner
 	NetbootURL  string
 	MetadataURL string
 	HTTPClient  *http.Client
@@ -72,12 +79,21 @@ func New(cfg AgentConfig, bus bus, handlers Handlers) *Agent {
 }
 
 func (a *Agent) Start(ctx context.Context) error {
-	return a.bus.Subscribe(a.cfg.Subject, func(ctx context.Context, payload []byte) error {
+	if err := a.bus.Subscribe(a.cfg.Subject, func(ctx context.Context, payload []byte) error {
 		assignment, err := decodeAssignment(payload)
 		if err != nil {
 			return err
 		}
 		return a.handleAssignment(ctx, assignment)
+	}); err != nil {
+		return err
+	}
+	return a.bus.Subscribe(messaging.SiteArtifactSyncSubject(a.cfg.SiteSlug, a.cfg.AgentID), func(ctx context.Context, payload []byte) error {
+		request, err := decodeArtifactSyncRequest(payload)
+		if err != nil {
+			return err
+		}
+		return a.handleArtifactSync(ctx, request)
 	})
 }
 
@@ -260,6 +276,8 @@ func (a *Agent) handleAssignment(ctx context.Context, assignment messaging.Assig
 			ResultSummary: "power cycle completed",
 			PowerState:    machine.PowerStateOn,
 		})
+	case workflow.TypeDay2:
+		return a.handleDay2Assignment(ctx, assignment)
 	case workflow.TypeRelease:
 		return a.publishStatus(ctx, messaging.WorkflowStatus{
 			WorkflowID:     assignment.WorkflowID,
@@ -377,6 +395,18 @@ func decodeAssignment(payload []byte) (messaging.Assignment, error) {
 	return assignment, nil
 }
 
+func decodeArtifactSyncRequest(payload []byte) (messaging.ArtifactSyncRequest, error) {
+	envelope, err := messaging.DecodeEnvelope[messaging.ArtifactSyncRequest](payload)
+	if err == nil && envelope.Metadata.SchemaVersion != "" {
+		return envelope.Payload, nil
+	}
+	var request messaging.ArtifactSyncRequest
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return messaging.ArtifactSyncRequest{}, err
+	}
+	return request, nil
+}
+
 func (a *Agent) renderIPXE(assignment messaging.Assignment) (string, error) {
 	if assignment.Image != nil && assignment.Artifact != nil {
 		return a.netboot.RenderIPXEForProvisioning(assignment.Machine, *assignment.Image, *assignment.Artifact)
@@ -407,5 +437,105 @@ func bootSourceFromInput(value string) machine.BootSource {
 		return machine.BootSource(value)
 	default:
 		return machine.BootSourceVirtualMedia
+	}
+}
+
+func (a *Agent) handleArtifactSync(ctx context.Context, request messaging.ArtifactSyncRequest) error {
+	if err := a.publishArtifactSyncStatus(ctx, messaging.ArtifactSyncStatus{
+		JobID:         request.JobID,
+		SiteID:        request.SiteID,
+		AgentID:       a.cfg.AgentID,
+		Status:        syncjob.StatusRunning,
+		ResultSummary: "sync in progress",
+	}); err != nil {
+		return err
+	}
+	return a.publishArtifactSyncStatus(ctx, messaging.ArtifactSyncStatus{
+		JobID:         request.JobID,
+		SiteID:        request.SiteID,
+		AgentID:       a.cfg.AgentID,
+		Status:        syncjob.StatusSucceeded,
+		ResultSummary: "artifact sync completed",
+	})
+}
+
+func (a *Agent) publishArtifactSyncStatus(ctx context.Context, status messaging.ArtifactSyncStatus) error {
+	payload, err := messaging.EncodeEnvelope(messaging.NewEnvelope("artifact.sync.status", messaging.EnvelopeMetadata{
+		CorrelationID:  status.JobID,
+		IdempotencyKey: fmt.Sprintf("%s-%s-%s", status.JobID, status.AgentID, status.Status),
+		SiteID:         status.SiteID,
+		AgentID:        status.AgentID,
+	}, status))
+	if err != nil {
+		return err
+	}
+	return a.bus.Publish(ctx, messaging.ArtifactSyncStatusSubject(), payload)
+}
+
+func (a *Agent) handleDay2Assignment(ctx context.Context, assignment messaging.Assignment) error {
+	action := assignment.Input["action"]
+	switch action {
+	case "reboot":
+		if assignment.Machine.BMC == nil {
+			return a.fail(ctx, assignment, fmt.Errorf("machine has no bmc endpoint"))
+		}
+		if err := a.powerCycle(ctx, *assignment.Machine.BMC); err != nil {
+			return a.fail(ctx, assignment, err)
+		}
+		return a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:    assignment.WorkflowID,
+			MachineID:     assignment.MachineID,
+			SiteID:        assignment.SiteID,
+			AgentID:       a.cfg.AgentID,
+			Type:          assignment.Type,
+			Status:        workflow.StatusSucceeded,
+			ResultSummary: "reboot completed",
+			PowerState:    machine.PowerStateOn,
+			EvidenceRefs:  []string{"bmc://power-cycle"},
+		})
+	case "maintenance-enter":
+		return a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:     assignment.WorkflowID,
+			MachineID:      assignment.MachineID,
+			SiteID:         assignment.SiteID,
+			AgentID:        a.cfg.AgentID,
+			Type:           assignment.Type,
+			Status:         workflow.StatusSucceeded,
+			ResultSummary:  "machine entered maintenance mode",
+			LifecycleState: machine.StateMaintenance,
+			EvidenceRefs:   []string{"state://maintenance"},
+		})
+	case "maintenance-exit":
+		return a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:     assignment.WorkflowID,
+			MachineID:      assignment.MachineID,
+			SiteID:         assignment.SiteID,
+			AgentID:        a.cfg.AgentID,
+			Type:           assignment.Type,
+			Status:         workflow.StatusSucceeded,
+			ResultSummary:  "machine exited maintenance mode",
+			LifecycleState: machine.StateReady,
+			EvidenceRefs:   []string{"state://ready"},
+		})
+	case "remote-task":
+		if a.handlers.TaskRunner == nil {
+			return a.fail(ctx, assignment, fmt.Errorf("agent has no task runner"))
+		}
+		output, err := a.handlers.TaskRunner.Run(ctx, assignment.Input["command"])
+		if err != nil {
+			return a.fail(ctx, assignment, err)
+		}
+		return a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:    assignment.WorkflowID,
+			MachineID:     assignment.MachineID,
+			SiteID:        assignment.SiteID,
+			AgentID:       a.cfg.AgentID,
+			Type:          assignment.Type,
+			Status:        workflow.StatusSucceeded,
+			ResultSummary: strings.TrimSpace(output),
+			EvidenceRefs:  []string{"task://stdout"},
+		})
+	default:
+		return a.fail(ctx, assignment, fmt.Errorf("unsupported day2 action %s", action))
 	}
 }

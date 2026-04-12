@@ -26,3 +26,34 @@ func TestAllowedRejectsViewerWrite(t *testing.T) {
 		t.Fatalf("expected operator operate to be allowed")
 	}
 }
+
+func TestResolveRoleDefaultsToNone(t *testing.T) {
+	role := ResolveRole(Claims{
+		Subject: "user-1",
+		Groups:  []string{"unmapped-group"},
+	}, map[string]Role{
+		"sprout-admins": RoleAdmin,
+	})
+
+	if role != RoleNone {
+		t.Fatalf("expected none role, got %q", role)
+	}
+}
+
+func TestResolveSiteRolesParsesSiteScopedGroups(t *testing.T) {
+	roles := ResolveSiteRoles(Claims{
+		Subject: "user-1",
+		Groups: []string{
+			"sprout-site:site-a:viewer",
+			"sprout-site:site-a:operator",
+			"sprout-site:site-b:admin",
+		},
+	})
+
+	if roles["site-a"] != RoleOperator {
+		t.Fatalf("expected site-a operator, got %q", roles["site-a"])
+	}
+	if roles["site-b"] != RoleAdmin {
+		t.Fatalf("expected site-b admin, got %q", roles["site-b"])
+	}
+}

@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+
+# --- Build stage ---
+FROM docker.io/library/golang:1.25-bookworm AS builder
+
+WORKDIR /src
+
+# Cache module downloads before copying full source.
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+# Build a static, CGO-disabled binary so it runs on distroless.
+RUN CGO_ENABLED=0 GOOS=linux \
+    go build -trimpath -ldflags="-s -w" -o /out/sprout-api ./cmd/sprout-api
+
+# --- Runtime stage ---
+FROM gcr.io/distroless/static-debian12:nonroot
+
+COPY --from=builder /out/sprout-api /usr/local/bin/sprout-api
+
+# Distroless nonroot UID/GID is 65532.
+USER 65532:65532
+
+EXPOSE 8080
+
+ENTRYPOINT ["/usr/local/bin/sprout-api"]

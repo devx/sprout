@@ -46,10 +46,11 @@ Sprout is designed around these core elements:
 
 Additional details live in:
 
-- [Product Vision](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/docs/product/vision.md)
-- [Architecture Overview](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/docs/architecture/overview.md)
-- [MVP Plan](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/docs/plans/mvp.md)
-- [OpenAPI Contract](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/api/openapi.yaml)
+- [Product Vision](/docs/product/vision.md)
+- [Architecture Overview](/docs/architecture/overview.md)
+- [Headless Operator Guide](/docs/operator/headless.md)
+- [MVP Plan](/docs/plans/mvp.md)
+- [OpenAPI Contract](/api/openapi.yaml)
 
 ## Planned Scope
 
@@ -91,6 +92,7 @@ ROADMAP.md              delivery outlook
 1. Start the local dependencies:
 
 ```bash
+make bootstrap
 make dev-up
 ```
 
@@ -130,14 +132,36 @@ go run ./cmd/sprout-cli machines image <machine-id> --media-url https://cache.ex
 go run ./cmd/sprout-cli machines power-on <machine-id> --reason "restore service"
 go run ./cmd/sprout-cli machines power-off <machine-id> --reason "maintenance window"
 go run ./cmd/sprout-cli machines boot-source <machine-id> --boot-source pxe --reason "next boot from network"
+go run ./cmd/sprout-cli day2-actions list
+go run ./cmd/sprout-cli approvals create --machine-id <machine-id> --action release --decision approved --reason "approved maintenance"
+go run ./cmd/sprout-cli machines reboot <machine-id> --approval-id <approval-id> --reason "restart after patch"
+go run ./cmd/sprout-cli machines remote-task <machine-id> --approval-id <approval-id> --command uptime --reason "capture host state"
+go run ./cmd/sprout-cli action-executions list --machine-id <machine-id>
+go run ./cmd/sprout-cli action-executions evidence <execution-id>
+go run ./cmd/sprout-cli policy-decisions list --machine-id <machine-id>
 go run ./cmd/sprout-cli workflows events <workflow-id>
+go run ./cmd/sprout-cli sync-jobs create --site-id <site-id> --artifact-ref ubuntu-cache --mode preseed
+go run ./cmd/sprout-cli sync-jobs list --site-id <site-id>
+go run ./cmd/sprout-cli integration-jobs create --name lab-a-export --site-id <site-id> --kind metadata-export --provider webhook --endpoint https://ops.example.com/hooks/sprout
+go run ./cmd/sprout-cli integration-jobs run <job-id>
 go run ./cmd/sprout-cli sites health <site-id>
 go run ./cmd/sprout-cli discoveries list --site-id <site-id>
 go run ./cmd/sprout-cli discoveries accept <discovery-id>
 go run ./cmd/sprout-cli audit list
 ```
 
-To inspect the API contract directly, see [api/openapi.yaml](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/api/openapi.yaml).
+To inspect the API contract directly, see [api/openapi.yaml](/api/openapi.yaml).
+
+Site-scoped RBAC groups can be expressed as `sprout-site:<site-id>:viewer`, `sprout-site:<site-id>:operator`, or `sprout-site:<site-id>:admin`.
+
+For headless secret and transport hardening, the agent and API also accept:
+
+- `SPROUT_VAULT_ADDRESS`, `SPROUT_VAULT_TOKEN`, and `SPROUT_SECRET_ENV_PREFIX` for dev and Vault-backed secret resolution
+- `SPROUT_TLS_ENABLED`, `SPROUT_TLS_CA_FILE`, `SPROUT_TLS_CERT_FILE`, `SPROUT_TLS_KEY_FILE`, and `SPROUT_WORKLOAD_TRUST_DOMAIN` for optional mTLS and SPIFFE-style workload identities
+
+Workflow assignments and artifact sync jobs are targeted to the most recent capable site agent and carry renewable lease metadata so reconnects and multi-agent sites can recover cleanly.
+
+The API also exposes Prometheus-compatible metrics at `/metrics`, returns an `X-Request-Id` header on every response, and supports integration jobs for webhook or OpenMetadata export plus HTTP-based inventory import.
 
 ## Language and Runtime Direction
 
@@ -149,9 +173,9 @@ Sprout is planned as:
 
 ## Contributing and Security
 
-- Contribution guidelines: [CONTRIBUTING.md](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/CONTRIBUTING.md)
-- Security process: [SECURITY.md](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/SECURITY.md)
-- Delivery outlook: [ROADMAP.md](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/ROADMAP.md)
+- Contribution guidelines: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Security process: [SECURITY.md](SECURITY.md)
+- Delivery outlook: [ROADMAP.md](ROADMAP.md)
 
 ## License
 

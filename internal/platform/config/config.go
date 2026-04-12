@@ -20,6 +20,14 @@ type Config struct {
 	MetadataBaseURL        string
 	AgentRegistrationToken string
 	AgentDefaultSubject    string
+	WorkloadTrustDomain    string
+	TLSEnabled             bool
+	TLSCAFile              string
+	TLSCertFile            string
+	TLSKeyFile             string
+	VaultAddress           string
+	VaultToken             string
+	SecretEnvPrefix        string
 	GroupRoleMapping       map[string]string
 }
 
@@ -39,6 +47,14 @@ func Load() Config {
 		MetadataBaseURL:        env("SPROUT_METADATA_BASE_URL", "http://localhost:8081"),
 		AgentRegistrationToken: env("SPROUT_AGENT_REGISTRATION_TOKEN", "sprout-registration-token"),
 		AgentDefaultSubject:    env("SPROUT_AGENT_DEFAULT_SUBJECT", "sites.default"),
+		WorkloadTrustDomain:    env("SPROUT_WORKLOAD_TRUST_DOMAIN", "sprout.local"),
+		TLSEnabled:             env("SPROUT_TLS_ENABLED", "false") == "true",
+		TLSCAFile:              env("SPROUT_TLS_CA_FILE", ""),
+		TLSCertFile:            env("SPROUT_TLS_CERT_FILE", ""),
+		TLSKeyFile:             env("SPROUT_TLS_KEY_FILE", ""),
+		VaultAddress:           env("SPROUT_VAULT_ADDRESS", ""),
+		VaultToken:             env("SPROUT_VAULT_TOKEN", ""),
+		SecretEnvPrefix:        env("SPROUT_SECRET_ENV_PREFIX", "SPROUT_SECRET_DEV_"),
 		GroupRoleMapping:       parseGroupRoleMapping(env("SPROUT_OIDC_GROUP_ROLE_MAPPING", "sprout-viewers=viewer,sprout-operators=operator,sprout-admins=admin")),
 	}
 }

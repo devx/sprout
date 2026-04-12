@@ -65,6 +65,6 @@ These areas are intentionally not part of the near-term roadmap:
 
 ## Planning References
 
-- [MVP Plan](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/docs/plans/mvp.md)
-- [Phases](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/docs/plans/phases.md)
-- [Risks](/Users/victor.palma/projects/openCenter-cloud/openCenter-sprout/docs/plans/risks.md)
+- [MVP Plan](/docs/plans/mvp.md)
+- [Phases](/docs/plans/phases.md)
+- [Risks](/docs/plans/risks.md)
