@@ -10,6 +10,10 @@ func SiteHeartbeatSubject(siteSlug string) string {
 	return "sprout.v1.site." + siteSlug + ".heartbeats"
 }
 
+func SiteDiscoverySubject(siteSlug string) string {
+	return "sprout.v1.site." + siteSlug + ".discoveries"
+}
+
 func WorkflowStatusSubject() string {
 	return workflowStatusSubject
 }

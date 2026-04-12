@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/opencenter/openCenter-sprout/internal/core/audit"
+	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
@@ -252,6 +253,76 @@ func (p *Postgres) ListMachines(ctx context.Context, siteID string) ([]machine.M
 	return items, rows.Err()
 }
 
+func (p *Postgres) CreateDiscovery(ctx context.Context, item discovery.Record) error {
+	interfaces, err := marshalJSON(item.Interfaces)
+	if err != nil {
+		return err
+	}
+	disks, err := marshalJSON(item.Disks)
+	if err != nil {
+		return err
+	}
+	_, err = p.pool.Exec(ctx, `
+		INSERT INTO discoveries(id, site_id, agent_id, source, hostname, serial_number, architecture, interfaces, disks, status, accepted_machine_id, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+	`, item.ID, item.SiteID, item.AgentID, item.Source, emptyString(item.Hostname), emptyString(item.SerialNumber), item.Architecture, jsonArg(interfaces), jsonArg(disks), item.Status, emptyString(item.AcceptedMachineID), item.CreatedAt, item.UpdatedAt)
+	return err
+}
+
+func (p *Postgres) GetDiscovery(ctx context.Context, id string) (discovery.Record, error) {
+	row := p.pool.QueryRow(ctx, `
+		SELECT id, site_id, agent_id, source, hostname, serial_number, architecture, interfaces, disks, status, accepted_machine_id, created_at, updated_at
+		FROM discoveries WHERE id = $1
+	`, id)
+	return scanDiscovery(row)
+}
+
+func (p *Postgres) UpdateDiscovery(ctx context.Context, item discovery.Record) error {
+	interfaces, err := marshalJSON(item.Interfaces)
+	if err != nil {
+		return err
+	}
+	disks, err := marshalJSON(item.Disks)
+	if err != nil {
+		return err
+	}
+	_, err = p.pool.Exec(ctx, `
+		UPDATE discoveries
+		SET site_id = $2, agent_id = $3, source = $4, hostname = $5, serial_number = $6, architecture = $7,
+		    interfaces = $8, disks = $9, status = $10, accepted_machine_id = $11, updated_at = $12
+		WHERE id = $1
+	`, item.ID, item.SiteID, item.AgentID, item.Source, emptyString(item.Hostname), emptyString(item.SerialNumber), item.Architecture, jsonArg(interfaces), jsonArg(disks), item.Status, emptyString(item.AcceptedMachineID), item.UpdatedAt)
+	return err
+}
+
+func (p *Postgres) ListDiscoveries(ctx context.Context, siteID string) ([]discovery.Record, error) {
+	query := `
+		SELECT id, site_id, agent_id, source, hostname, serial_number, architecture, interfaces, disks, status, accepted_machine_id, created_at, updated_at
+		FROM discoveries
+	`
+	args := []any{}
+	if siteID != "" {
+		query += ` WHERE site_id = $1`
+		args = append(args, siteID)
+	}
+	query += ` ORDER BY created_at`
+	rows, err := p.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := []discovery.Record{}
+	for rows.Next() {
+		item, err := scanDiscovery(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (p *Postgres) CreateWorkflow(ctx context.Context, item workflow.Run) error {
 	input, err := marshalJSON(item.Input)
 	if err != nil {
@@ -324,6 +395,33 @@ func (p *Postgres) AddWorkflowEvent(ctx context.Context, item workflow.Event) er
 		VALUES ($1, $2, $3, $4, $5, $6)
 	`, item.ID, item.WorkflowID, item.Status, emptyString(item.Message), jsonArg(details), item.CreatedAt)
 	return err
+}
+
+func (p *Postgres) ListWorkflowEvents(ctx context.Context, workflowID string) ([]workflow.Event, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, workflow_id, status, message, details, created_at
+		FROM workflow_events
+		WHERE workflow_id = $1
+		ORDER BY created_at
+	`, workflowID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := []workflow.Event{}
+	for rows.Next() {
+		var item workflow.Event
+		var details []byte
+		if err := rows.Scan(&item.ID, &item.WorkflowID, &item.Status, &item.Message, &details, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		if err := unmarshalJSON(details, &item.Details); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 func (p *Postgres) CreateAuditEvent(ctx context.Context, item audit.Event) error {
@@ -458,6 +556,34 @@ func scanMachine(row scanner) (machine.Machine, error) {
 			return machine.Machine{}, err
 		}
 		item.BMC = &bmc
+	}
+	return item, nil
+}
+
+func scanDiscovery(row scanner) (discovery.Record, error) {
+	var item discovery.Record
+	var interfaces, disks []byte
+	var hostname *string
+	var serialNumber *string
+	var acceptedMachineID *string
+	err := row.Scan(&item.ID, &item.SiteID, &item.AgentID, &item.Source, &hostname, &serialNumber, &item.Architecture, &interfaces, &disks, &item.Status, &acceptedMachineID, &item.CreatedAt, &item.UpdatedAt)
+	if err != nil {
+		return discovery.Record{}, err
+	}
+	if hostname != nil {
+		item.Hostname = *hostname
+	}
+	if serialNumber != nil {
+		item.SerialNumber = *serialNumber
+	}
+	if acceptedMachineID != nil {
+		item.AcceptedMachineID = *acceptedMachineID
+	}
+	if err := unmarshalJSON(interfaces, &item.Interfaces); err != nil {
+		return discovery.Record{}, err
+	}
+	if err := unmarshalJSON(disks, &item.Disks); err != nil {
+		return discovery.Record{}, err
 	}
 	return item, nil
 }

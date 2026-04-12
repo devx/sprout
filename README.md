@@ -122,6 +122,10 @@ make run-agent
 go run ./cmd/sprout-cli machines create --site-id <site-id> --hostname node-01 --architecture x86_64
 go run ./cmd/sprout-cli machines commission <machine-id> --reason "commission for adoption"
 go run ./cmd/sprout-cli machines provision <machine-id> --image-ref ubuntu-24.04 --profile-ref default
+go run ./cmd/sprout-cli workflows events <workflow-id>
+go run ./cmd/sprout-cli sites health <site-id>
+go run ./cmd/sprout-cli discoveries list --site-id <site-id>
+go run ./cmd/sprout-cli discoveries accept <discovery-id>
 go run ./cmd/sprout-cli audit list
 ```
 

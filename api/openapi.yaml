@@ -17,6 +17,7 @@ tags:
   - name: Sites
   - name: Machines
   - name: Workflows
+  - name: Discoveries
   - name: Agents
   - name: Audit
 paths:
@@ -89,6 +90,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Site'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/sites/{siteId}/health:
+    get:
+      tags: [Sites]
+      summary: Get computed site health
+      operationId: getSiteHealth
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/SiteId'
+      responses:
+        '200':
+          description: Site health retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SiteHealth'
         '404':
           $ref: '#/components/responses/NotFound'
   /v1/machines:
@@ -317,6 +336,92 @@ paths:
                 $ref: '#/components/schemas/WorkflowRun'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/workflows/{workflowId}/events:
+    get:
+      tags: [Workflows]
+      summary: List workflow events
+      operationId: listWorkflowEvents
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkflowId'
+      responses:
+        '200':
+          description: Workflow events retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WorkflowEvent'
+                required: [items]
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/discoveries:
+    get:
+      tags: [Discoveries]
+      summary: List discovered hosts awaiting adoption
+      operationId: listDiscoveries
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: siteId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Discoveries retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Discovery'
+                required: [items]
+  /v1/discoveries/{discoveryId}:
+    get:
+      tags: [Discoveries]
+      summary: Get one discovery
+      operationId: getDiscovery
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/DiscoveryId'
+      responses:
+        '200':
+          description: Discovery retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Discovery'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/discoveries/{discoveryId}/actions/accept:
+    post:
+      tags: [Discoveries]
+      summary: Accept a discovery into machine inventory
+      operationId: acceptDiscovery
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/DiscoveryId'
+      responses:
+        '201':
+          description: Discovery accepted and machine created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Machine'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /v1/agents/registrations:
     post:
       tags: [Agents]
@@ -438,6 +543,12 @@ components:
       required: true
       schema:
         type: string
+    DiscoveryId:
+      name: discoveryId
+      in: path
+      required: true
+      schema:
+        type: string
   responses:
     BadRequest:
       description: Invalid request
@@ -487,6 +598,30 @@ components:
           type: integer
           minimum: 0
       required: [id, name, slug, status, labels, agentCount]
+    SiteHealth:
+      type: object
+      properties:
+        siteId:
+          type: string
+        status:
+          type: string
+          enum: [pending, active, degraded, disabled]
+        registeredAgents:
+          type: integer
+          minimum: 0
+        activeAgents:
+          type: integer
+          minimum: 0
+        staleAgents:
+          type: integer
+          minimum: 0
+        pendingDiscoveries:
+          type: integer
+          minimum: 0
+        lastHeartbeatAt:
+          type: string
+          format: date-time
+      required: [siteId, status, registeredAgents, activeAgents, staleAgents, pendingDiscoveries]
     CreateSiteRequest:
       type: object
       properties:
@@ -638,6 +773,63 @@ components:
         - type
         - status
         - requestedBy
+    WorkflowEvent:
+      type: object
+      properties:
+        id:
+          type: string
+        workflowId:
+          type: string
+        status:
+          type: string
+          enum: [pending, running, succeeded, failed, cancelled]
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties:
+            type: string
+        createdAt:
+          type: string
+          format: date-time
+      required: [id, workflowId, status, createdAt]
+    Discovery:
+      type: object
+      properties:
+        id:
+          type: string
+        siteId:
+          type: string
+        agentId:
+          type: string
+        source:
+          type: string
+        hostname:
+          type: string
+        serialNumber:
+          type: string
+        architecture:
+          type: string
+        interfaces:
+          type: array
+          items:
+            $ref: '#/components/schemas/Interface'
+        disks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Disk'
+        status:
+          type: string
+          enum: [pending, accepted, rejected]
+        acceptedMachineId:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required: [id, siteId, agentId, source, architecture, status, createdAt, updatedAt]
     RegisterAgentRequest:
       type: object
       properties:

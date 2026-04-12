@@ -99,6 +99,14 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 			}
 			writeJSON(w, http.StatusOK, item)
 		})
+		r.Get("/v1/sites/{siteId}/health", func(w http.ResponseWriter, r *http.Request) {
+			item, err := service.GetSiteHealth(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "siteId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, item)
+		})
 
 		r.Get("/v1/agents", func(w http.ResponseWriter, r *http.Request) {
 			items, err := service.ListAgents(r.Context(), actorFromContext(r.Context()), r.URL.Query().Get("siteId"))
@@ -204,6 +212,38 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 				return
 			}
 			writeJSON(w, http.StatusOK, item)
+		})
+		r.Get("/v1/workflows/{workflowId}/events", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListWorkflowEvents(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "workflowId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Get("/v1/discoveries", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListDiscoveries(r.Context(), actorFromContext(r.Context()), r.URL.Query().Get("siteId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Get("/v1/discoveries/{discoveryId}", func(w http.ResponseWriter, r *http.Request) {
+			item, err := service.GetDiscovery(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "discoveryId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, item)
+		})
+		r.Post("/v1/discoveries/{discoveryId}/actions/accept", func(w http.ResponseWriter, r *http.Request) {
+			item, err := service.AcceptDiscovery(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "discoveryId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, item)
 		})
 		r.Get("/v1/audit-events", func(w http.ResponseWriter, r *http.Request) {
 			items, err := service.ListAuditEvents(r.Context(), actorFromContext(r.Context()))

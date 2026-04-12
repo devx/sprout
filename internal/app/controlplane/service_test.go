@@ -2,9 +2,12 @@ package controlplane
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/site"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
@@ -42,6 +45,15 @@ func TestCommissionRequestCreatesPendingWorkflowAuditAndOutbox(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("create machine: %v", err)
+	}
+
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       site.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"commission"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
 	}
 
 	run, err := svc.StartWorkflow(ctx, Actor{
@@ -86,5 +98,311 @@ func TestCommissionRequestCreatesPendingWorkflowAuditAndOutbox(t *testing.T) {
 	expectedSubject := messaging.SiteAssignmentSubject("lab-a")
 	if messages[0].Subject != expectedSubject {
 		t.Fatalf("expected subject %q, got %q", expectedSubject, messages[0].Subject)
+	}
+
+	envelope, err := messaging.DecodeEnvelope[messaging.Assignment](messages[0].Payload)
+	if err != nil {
+		t.Fatalf("decode assignment envelope: %v", err)
+	}
+	if envelope.Metadata.SchemaVersion != messaging.CurrentSchemaVersion {
+		t.Fatalf("expected schema version %q, got %q", messaging.CurrentSchemaVersion, envelope.Metadata.SchemaVersion)
+	}
+	if envelope.Metadata.CorrelationID != run.ID {
+		t.Fatalf("expected correlation id %q, got %q", run.ID, envelope.Metadata.CorrelationID)
+	}
+	if envelope.Metadata.IdempotencyKey != messages[0].ID {
+		t.Fatalf("expected idempotency key %q, got %q", messages[0].ID, envelope.Metadata.IdempotencyKey)
+	}
+	if envelope.Metadata.SiteID != site.ID {
+		t.Fatalf("expected site id %q, got %q", site.ID, envelope.Metadata.SiteID)
+	}
+	if envelope.Payload.WorkflowID != run.ID {
+		t.Fatalf("expected workflow id %q, got %q", run.ID, envelope.Payload.WorkflowID)
+	}
+}
+
+func TestListWorkflowEventsReturnsAcceptedAndStatusEvents(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	site, err := svc.CreateSite(ctx, Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+
+	host, err := svc.CreateMachine(ctx, Actor{
+		Subject: "user-1",
+		Role:    auth.RoleOperator,
+	}, CreateMachineInput{
+		SiteID:       site.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateDiscovered,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       site.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"commission"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+
+	run, err := svc.StartWorkflow(ctx, Actor{
+		Subject: "user-1",
+		Role:    auth.RoleOperator,
+	}, StartWorkflowInput{
+		MachineID: host.ID,
+		Type:      workflow.TypeCommission,
+		Reason:    "commission for adoption",
+	})
+	if err != nil {
+		t.Fatalf("start workflow: %v", err)
+	}
+
+	err = svc.HandleWorkflowStatus(ctx, messaging.WorkflowStatus{
+		WorkflowID:    run.ID,
+		MachineID:     host.ID,
+		SiteID:        site.ID,
+		AgentID:       "agent-1",
+		Type:          workflow.TypeCommission,
+		Status:        workflow.StatusSucceeded,
+		ResultSummary: "commissioned",
+	})
+	if err != nil {
+		t.Fatalf("handle workflow status: %v", err)
+	}
+
+	events, err := svc.ListWorkflowEvents(ctx, Actor{
+		Subject: "user-1",
+		Role:    auth.RoleOperator,
+	}, run.ID)
+	if err != nil {
+		t.Fatalf("list workflow events: %v", err)
+	}
+
+	if len(events) != 2 {
+		t.Fatalf("expected 2 workflow events, got %d", len(events))
+	}
+	if events[0].Status != workflow.StatusPending {
+		t.Fatalf("expected first event pending, got %q", events[0].Status)
+	}
+	if events[1].Status != workflow.StatusSucceeded {
+		t.Fatalf("expected second event succeeded, got %q", events[1].Status)
+	}
+}
+
+func TestStartWorkflowRejectsWhenNoAgentSupportsWorkflowType(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"commission"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	host, err := svc.CreateMachine(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	_, err = svc.StartWorkflow(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, StartWorkflowInput{
+		MachineID:  host.ID,
+		Type:       workflow.TypeProvision,
+		Reason:     "provision",
+		ImageRef:   "ubuntu-24.04",
+		ProfileRef: "default",
+	})
+	if err == nil {
+		t.Fatalf("expected workflow to be rejected when no agent supports provision")
+	}
+	if !strings.Contains(err.Error(), "no capable agent") {
+		t.Fatalf("expected no capable agent error, got %v", err)
+	}
+}
+
+func TestDiscoveryReportCreatesPendingDiscoveryAndAcceptCreatesMachine(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+
+	agentRecord, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"commission", "provision"},
+	}, "sprout-registration-token")
+	if err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+
+	if err := svc.HandleDiscoveryReport(ctx, messaging.DiscoveryReport{
+		SiteID:       siteRecord.ID,
+		AgentID:      agentRecord.ID,
+		Source:       "redfish",
+		Hostname:     "node-01",
+		SerialNumber: "serial-1",
+		Architecture: "x86_64",
+		Interfaces: []machine.Interface{{
+			ID:         "iface-1",
+			Name:       "eth0",
+			MACAddress: "52:54:00:12:34:56",
+			PXEEnabled: true,
+		}},
+		Disks: []machine.Disk{{
+			ID:            "disk-1",
+			Name:          "nvme0n1",
+			SizeBytes:     1024,
+			BootCandidate: true,
+		}},
+	}); err != nil {
+		t.Fatalf("handle discovery report: %v", err)
+	}
+
+	discoveries, err := svc.ListDiscoveries(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, siteRecord.ID)
+	if err != nil {
+		t.Fatalf("list discoveries: %v", err)
+	}
+	if len(discoveries) != 1 {
+		t.Fatalf("expected 1 discovery, got %d", len(discoveries))
+	}
+	if discoveries[0].Status != discovery.StatusPending {
+		t.Fatalf("expected pending discovery, got %q", discoveries[0].Status)
+	}
+
+	acceptedMachine, err := svc.AcceptDiscovery(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, discoveries[0].ID)
+	if err != nil {
+		t.Fatalf("accept discovery: %v", err)
+	}
+	if acceptedMachine.LifecycleState != machine.StateEnlisted {
+		t.Fatalf("expected enlisted machine, got %q", acceptedMachine.LifecycleState)
+	}
+	if len(acceptedMachine.Interfaces) != 1 || len(acceptedMachine.Disks) != 1 {
+		t.Fatalf("expected accepted machine facts to be copied")
+	}
+
+	updatedDiscovery, err := svc.GetDiscovery(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, discoveries[0].ID)
+	if err != nil {
+		t.Fatalf("get discovery: %v", err)
+	}
+	if updatedDiscovery.Status != discovery.StatusAccepted {
+		t.Fatalf("expected accepted discovery, got %q", updatedDiscovery.Status)
+	}
+	if updatedDiscovery.AcceptedMachineID != acceptedMachine.ID {
+		t.Fatalf("expected accepted machine id %q, got %q", acceptedMachine.ID, updatedDiscovery.AcceptedMachineID)
+	}
+}
+
+func TestGetSiteHealthReportsDegradedWhenHeartbeatMissing(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"commission"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+
+	health, err := svc.GetSiteHealth(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, siteRecord.ID)
+	if err != nil {
+		t.Fatalf("get site health: %v", err)
+	}
+	if health.Status != site.StatusDegraded {
+		t.Fatalf("expected degraded site status, got %q", health.Status)
+	}
+	if health.RegisteredAgents != 1 {
+		t.Fatalf("expected 1 registered agent, got %d", health.RegisteredAgents)
+	}
+	if health.ActiveAgents != 0 {
+		t.Fatalf("expected 0 active agents, got %d", health.ActiveAgents)
 	}
 }

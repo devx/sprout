@@ -3,6 +3,7 @@ package messaging
 import (
 	"time"
 
+	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 )
@@ -38,4 +39,16 @@ type WorkflowStatus struct {
 	Interfaces     []machine.Interface `json:"interfaces,omitempty"`
 	Disks          []machine.Disk      `json:"disks,omitempty"`
 	Error          string              `json:"error,omitempty"`
+}
+
+type DiscoveryReport struct {
+	SiteID       string              `json:"siteId"`
+	AgentID      string              `json:"agentId"`
+	Source       string              `json:"source"`
+	Hostname     string              `json:"hostname,omitempty"`
+	SerialNumber string              `json:"serialNumber,omitempty"`
+	Architecture string              `json:"architecture"`
+	Interfaces   []machine.Interface `json:"interfaces,omitempty"`
+	Disks        []machine.Disk      `json:"disks,omitempty"`
+	Status       discovery.Status    `json:"status,omitempty"`
 }

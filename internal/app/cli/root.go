@@ -29,6 +29,7 @@ func NewRootCommand(cfg Config) *cobra.Command {
 		newAgentsCommand(cfg, client),
 		newMachinesCommand(cfg, client),
 		newWorkflowsCommand(cfg, client),
+		newDiscoveriesCommand(cfg, client),
 		newAuditCommand(cfg, client),
 	)
 	return root
@@ -36,6 +37,21 @@ func NewRootCommand(cfg Config) *cobra.Command {
 
 func newSitesCommand(cfg Config, client *http.Client) *cobra.Command {
 	cmd := &cobra.Command{Use: "sites"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List sites",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/sites", nil, cmd.OutOrStdout())
+		},
+	}
+	get := &cobra.Command{
+		Use:   "get <site-id>",
+		Short: "Get one site",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/sites/"+args[0], nil, cmd.OutOrStdout())
+		},
+	}
 	create := &cobra.Command{
 		Use:   "create",
 		Short: "Create a site",
@@ -45,14 +61,22 @@ func newSitesCommand(cfg Config, client *http.Client) *cobra.Command {
 			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/sites", map[string]string{
 				"name": name,
 				"slug": slug,
-			}, nil)
+			}, cmd.OutOrStdout())
 		},
 	}
 	create.Flags().String("name", "", "site display name")
 	create.Flags().String("slug", "", "site slug")
 	_ = create.MarkFlagRequired("name")
 	_ = create.MarkFlagRequired("slug")
-	cmd.AddCommand(create)
+	health := &cobra.Command{
+		Use:   "health <site-id>",
+		Short: "Get site health",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/sites/"+args[0]+"/health", nil, cmd.OutOrStdout())
+		},
+	}
+	cmd.AddCommand(list, get, create, health)
 	return cmd
 }
 
@@ -67,11 +91,19 @@ func newAgentsCommand(cfg Config, client *http.Client) *cobra.Command {
 			if siteID != "" {
 				path += "?siteId=" + siteID
 			}
-			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, nil)
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, cmd.OutOrStdout())
 		},
 	}
 	list.Flags().String("site-id", "", "filter by site id")
-	cmd.AddCommand(list)
+	get := &cobra.Command{
+		Use:   "get <agent-id>",
+		Short: "Get one agent",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/agents/"+args[0], nil, cmd.OutOrStdout())
+		},
+	}
+	cmd.AddCommand(list, get)
 	return cmd
 }
 
@@ -89,7 +121,7 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 				"siteId":       siteID,
 				"hostname":     hostname,
 				"architecture": architecture,
-			}, nil)
+			}, cmd.OutOrStdout())
 		},
 	}
 	create.Flags().String("site-id", "", "site id")
@@ -107,7 +139,7 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 			if siteID != "" {
 				path += "?siteId=" + siteID
 			}
-			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, nil)
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, cmd.OutOrStdout())
 		},
 	}
 	list.Flags().String("site-id", "", "filter by site id")
@@ -117,7 +149,7 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 		Short: "Get one machine",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/machines/"+args[0], nil, nil)
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/machines/"+args[0], nil, cmd.OutOrStdout())
 		},
 	}
 
@@ -129,7 +161,7 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 			reason, _ := cmd.Flags().GetString("reason")
 			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/machines/"+args[0]+"/actions/commission", map[string]string{
 				"reason": reason,
-			}, nil)
+			}, cmd.OutOrStdout())
 		},
 	}
 	commission.Flags().String("reason", "", "commission reason")
@@ -146,7 +178,7 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 				"reason":     reason,
 				"imageRef":   imageRef,
 				"profileRef": profileRef,
-			}, nil)
+			}, cmd.OutOrStdout())
 		},
 	}
 	provision.Flags().String("reason", "", "provision reason")
@@ -161,12 +193,24 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 			reason, _ := cmd.Flags().GetString("reason")
 			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/machines/"+args[0]+"/actions/power-cycle", map[string]string{
 				"reason": reason,
-			}, nil)
+			}, cmd.OutOrStdout())
 		},
 	}
 	powerCycle.Flags().String("reason", "", "power cycle reason")
+	release := &cobra.Command{
+		Use:   "release <machine-id>",
+		Short: "Release a machine",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			reason, _ := cmd.Flags().GetString("reason")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/machines/"+args[0]+"/actions/release", map[string]string{
+				"reason": reason,
+			}, cmd.OutOrStdout())
+		},
+	}
+	release.Flags().String("reason", "", "release reason")
 
-	cmd.AddCommand(create, list, get, commission, provision, powerCycle)
+	cmd.AddCommand(create, list, get, commission, provision, powerCycle, release)
 	return cmd
 }
 
@@ -181,7 +225,7 @@ func newWorkflowsCommand(cfg Config, client *http.Client) *cobra.Command {
 			if machineID != "" {
 				path += "?machineId=" + machineID
 			}
-			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, nil)
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, cmd.OutOrStdout())
 		},
 	}
 	list.Flags().String("machine-id", "", "filter by machine id")
@@ -191,11 +235,55 @@ func newWorkflowsCommand(cfg Config, client *http.Client) *cobra.Command {
 		Short: "Get one workflow",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/workflows/"+args[0], nil, nil)
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/workflows/"+args[0], nil, cmd.OutOrStdout())
+		},
+	}
+	events := &cobra.Command{
+		Use:   "events <workflow-id>",
+		Short: "List events for one workflow",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/workflows/"+args[0]+"/events", nil, cmd.OutOrStdout())
 		},
 	}
 
-	cmd.AddCommand(list, get)
+	cmd.AddCommand(list, get, events)
+	return cmd
+}
+
+func newDiscoveriesCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "discoveries"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List discoveries",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			siteID, _ := cmd.Flags().GetString("site-id")
+			path := "/v1/discoveries"
+			if siteID != "" {
+				path += "?siteId=" + siteID
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, cmd.OutOrStdout())
+		},
+	}
+	list.Flags().String("site-id", "", "filter by site id")
+	get := &cobra.Command{
+		Use:   "get <discovery-id>",
+		Short: "Get one discovery",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/discoveries/"+args[0], nil, cmd.OutOrStdout())
+		},
+	}
+	accept := &cobra.Command{
+		Use:   "accept <discovery-id>",
+		Short: "Accept a discovery into machine inventory",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/discoveries/"+args[0]+"/actions/accept", nil, cmd.OutOrStdout())
+		},
+	}
+
+	cmd.AddCommand(list, get, accept)
 	return cmd
 }
 
@@ -205,7 +293,7 @@ func newAuditCommand(cfg Config, client *http.Client) *cobra.Command {
 		Use:   "list",
 		Short: "List audit events",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/audit-events", nil, nil)
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/audit-events", nil, cmd.OutOrStdout())
 		},
 	}
 	cmd.AddCommand(list)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/opencenter/openCenter-sprout/internal/core/audit"
+	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
@@ -28,6 +29,7 @@ type Memory struct {
 	sites       map[string]site.Site
 	agents      map[string]site.Agent
 	machines    map[string]machine.Machine
+	discoveries map[string]discovery.Record
 	workflows   map[string]workflow.Run
 	workflowEvt []workflow.Event
 	audits      []audit.Event
@@ -36,10 +38,11 @@ type Memory struct {
 
 func NewMemory() *Memory {
 	return &Memory{
-		sites:     map[string]site.Site{},
-		agents:    map[string]site.Agent{},
-		machines:  map[string]machine.Machine{},
-		workflows: map[string]workflow.Run{},
+		sites:       map[string]site.Site{},
+		agents:      map[string]site.Agent{},
+		machines:    map[string]machine.Machine{},
+		discoveries: map[string]discovery.Record{},
+		workflows:   map[string]workflow.Run{},
 	}
 }
 
@@ -172,6 +175,46 @@ func (m *Memory) ListMachines(_ context.Context, siteID string) ([]machine.Machi
 	return items, nil
 }
 
+func (m *Memory) CreateDiscovery(_ context.Context, item discovery.Record) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.discoveries[item.ID] = item
+	return nil
+}
+
+func (m *Memory) GetDiscovery(_ context.Context, id string) (discovery.Record, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	item, ok := m.discoveries[id]
+	if !ok {
+		return discovery.Record{}, ErrNotFound
+	}
+	return item, nil
+}
+
+func (m *Memory) UpdateDiscovery(_ context.Context, item discovery.Record) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.discoveries[item.ID]; !ok {
+		return ErrNotFound
+	}
+	m.discoveries[item.ID] = item
+	return nil
+}
+
+func (m *Memory) ListDiscoveries(_ context.Context, siteID string) ([]discovery.Record, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := []discovery.Record{}
+	for _, item := range m.discoveries {
+		if siteID == "" || item.SiteID == siteID {
+			items = append(items, item)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.Before(items[j].CreatedAt) })
+	return items, nil
+}
+
 func (m *Memory) CreateWorkflow(_ context.Context, item workflow.Run) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -217,6 +260,19 @@ func (m *Memory) AddWorkflowEvent(_ context.Context, item workflow.Event) error 
 	defer m.mu.Unlock()
 	m.workflowEvt = append(m.workflowEvt, item)
 	return nil
+}
+
+func (m *Memory) ListWorkflowEvents(_ context.Context, workflowID string) ([]workflow.Event, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := []workflow.Event{}
+	for _, item := range m.workflowEvt {
+		if workflowID == "" || item.WorkflowID == workflowID {
+			items = append(items, item)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.Before(items[j].CreatedAt) })
+	return items, nil
 }
 
 func (m *Memory) CreateAuditEvent(_ context.Context, item audit.Event) error {

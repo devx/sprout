@@ -64,8 +64,8 @@ func New(cfg AgentConfig, bus bus, handlers Handlers) *Agent {
 
 func (a *Agent) Start(ctx context.Context) error {
 	return a.bus.Subscribe(a.cfg.Subject, func(ctx context.Context, payload []byte) error {
-		var assignment messaging.Assignment
-		if err := json.Unmarshal(payload, &assignment); err != nil {
+		assignment, err := decodeAssignment(payload)
+		if err != nil {
 			return err
 		}
 		return a.handleAssignment(ctx, assignment)
@@ -204,13 +204,18 @@ func (a *Agent) Handler() http.Handler {
 }
 
 func (a *Agent) PublishHeartbeat(ctx context.Context) error {
-	payload, err := json.Marshal(messaging.Heartbeat{
+	payload, err := messaging.EncodeEnvelope(messaging.NewEnvelope("site.heartbeat", messaging.EnvelopeMetadata{
+		CorrelationID:  a.cfg.AgentID,
+		IdempotencyKey: fmt.Sprintf("%s-%d", a.cfg.AgentID, time.Now().UTC().UnixNano()),
+		SiteID:         a.cfg.SiteID,
+		AgentID:        a.cfg.AgentID,
+	}, messaging.Heartbeat{
 		AgentID:   a.cfg.AgentID,
 		SiteID:    a.cfg.SiteID,
 		SiteSlug:  a.cfg.SiteSlug,
 		AgentName: a.cfg.AgentName,
 		Timestamp: time.Now().UTC(),
-	})
+	}))
 	if err != nil {
 		return err
 	}
@@ -218,7 +223,12 @@ func (a *Agent) PublishHeartbeat(ctx context.Context) error {
 }
 
 func (a *Agent) publishStatus(ctx context.Context, status messaging.WorkflowStatus) error {
-	payload, err := json.Marshal(status)
+	payload, err := messaging.EncodeEnvelope(messaging.NewEnvelope("workflow.status", messaging.EnvelopeMetadata{
+		CorrelationID:  status.WorkflowID,
+		IdempotencyKey: fmt.Sprintf("%s-%s-%s", status.WorkflowID, status.AgentID, status.Status),
+		SiteID:         status.SiteID,
+		AgentID:        status.AgentID,
+	}, status))
 	if err != nil {
 		return err
 	}
@@ -243,4 +253,16 @@ func (a *Agent) assignment(machineID string) (messaging.Assignment, bool) {
 	defer a.mu.RUnlock()
 	item, ok := a.cache[machineID]
 	return item, ok
+}
+
+func decodeAssignment(payload []byte) (messaging.Assignment, error) {
+	envelope, err := messaging.DecodeEnvelope[messaging.Assignment](payload)
+	if err == nil && envelope.Metadata.SchemaVersion != "" {
+		return envelope.Payload, nil
+	}
+	var assignment messaging.Assignment
+	if err := json.Unmarshal(payload, &assignment); err != nil {
+		return messaging.Assignment{}, err
+	}
+	return assignment, nil
 }

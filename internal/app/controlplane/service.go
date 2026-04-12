@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/opencenter/openCenter-sprout/internal/core/audit"
+	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
@@ -34,11 +35,16 @@ type repository interface {
 	GetMachine(ctx context.Context, id string) (machine.Machine, error)
 	UpdateMachine(ctx context.Context, item machine.Machine) error
 	ListMachines(ctx context.Context, siteID string) ([]machine.Machine, error)
+	CreateDiscovery(ctx context.Context, item discovery.Record) error
+	GetDiscovery(ctx context.Context, id string) (discovery.Record, error)
+	UpdateDiscovery(ctx context.Context, item discovery.Record) error
+	ListDiscoveries(ctx context.Context, siteID string) ([]discovery.Record, error)
 	CreateWorkflow(ctx context.Context, item workflow.Run) error
 	GetWorkflow(ctx context.Context, id string) (workflow.Run, error)
 	UpdateWorkflow(ctx context.Context, item workflow.Run) error
 	ListWorkflows(ctx context.Context, machineID string) ([]workflow.Run, error)
 	AddWorkflowEvent(ctx context.Context, item workflow.Event) error
+	ListWorkflowEvents(ctx context.Context, workflowID string) ([]workflow.Event, error)
 	CreateAuditEvent(ctx context.Context, item audit.Event) error
 	ListAuditEvents(ctx context.Context) ([]audit.Event, error)
 	AddOutbox(ctx context.Context, item store.OutboxMessage) error
@@ -91,6 +97,8 @@ type RegisterAgentInput struct {
 	Version      string
 	Capabilities []string
 }
+
+const staleHeartbeatThreshold = 5 * time.Minute
 
 func NewService(repo repository, cfg Config) *Service {
 	return &Service{repo: repo, cfg: cfg}
@@ -290,6 +298,9 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 	if err != nil {
 		return workflow.Run{}, fmt.Errorf("get site: %w", err)
 	}
+	if err := s.ensureCapableAgent(ctx, siteRecord.ID, input.Type); err != nil {
+		return workflow.Run{}, err
+	}
 
 	nextState, err := desiredStateForWorkflow(host.LifecycleState, input.Type)
 	if err != nil {
@@ -330,21 +341,25 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 		return workflow.Run{}, fmt.Errorf("add workflow event: %w", err)
 	}
 
-	assignment := map[string]any{
-		"workflowId":  run.ID,
-		"machineId":   run.MachineID,
-		"siteId":      run.SiteID,
-		"type":        run.Type,
-		"requestedBy": actor.Subject,
-		"machine":     host,
-		"input":       run.Input,
-	}
-	payload, err := json.Marshal(assignment)
+	messageID := uuid.NewString()
+	payload, err := messaging.EncodeEnvelope(messaging.NewEnvelope("workflow.assignment", messaging.EnvelopeMetadata{
+		CorrelationID:  run.ID,
+		IdempotencyKey: messageID,
+		SiteID:         run.SiteID,
+	}, messaging.Assignment{
+		WorkflowID:  run.ID,
+		MachineID:   run.MachineID,
+		SiteID:      run.SiteID,
+		Type:        run.Type,
+		RequestedBy: actor.Subject,
+		Machine:     host,
+		Input:       run.Input,
+	}))
 	if err != nil {
 		return workflow.Run{}, fmt.Errorf("marshal assignment: %w", err)
 	}
 	if err := s.repo.AddOutbox(ctx, store.OutboxMessage{
-		ID:        uuid.NewString(),
+		ID:        messageID,
 		Subject:   messaging.SiteAssignmentSubject(siteRecord.Slug),
 		Payload:   payload,
 		CreatedAt: now,
@@ -371,6 +386,13 @@ func (s *Service) GetWorkflow(ctx context.Context, workflowID string) (workflow.
 	return s.repo.GetWorkflow(ctx, workflowID)
 }
 
+func (s *Service) ListWorkflowEvents(ctx context.Context, actor Actor, workflowID string) ([]workflow.Event, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return nil, ErrForbidden
+	}
+	return s.repo.ListWorkflowEvents(ctx, workflowID)
+}
+
 func (s *Service) ListAuditEvents(ctx context.Context, actor Actor) ([]audit.Event, error) {
 	if !auth.Allowed(actor.Role, auth.PermissionRead) {
 		return nil, ErrForbidden
@@ -378,19 +400,183 @@ func (s *Service) ListAuditEvents(ctx context.Context, actor Actor) ([]audit.Eve
 	return s.repo.ListAuditEvents(ctx)
 }
 
+func (s *Service) ListDiscoveries(ctx context.Context, actor Actor, siteID string) ([]discovery.Record, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return nil, ErrForbidden
+	}
+	return s.repo.ListDiscoveries(ctx, siteID)
+}
+
+func (s *Service) GetDiscovery(ctx context.Context, actor Actor, discoveryID string) (discovery.Record, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return discovery.Record{}, ErrForbidden
+	}
+	return s.repo.GetDiscovery(ctx, discoveryID)
+}
+
+func (s *Service) AcceptDiscovery(ctx context.Context, actor Actor, discoveryID string) (machine.Machine, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionWrite) {
+		return machine.Machine{}, ErrForbidden
+	}
+	record, err := s.repo.GetDiscovery(ctx, discoveryID)
+	if err != nil {
+		return machine.Machine{}, err
+	}
+	if record.Status != discovery.StatusPending {
+		return machine.Machine{}, fmt.Errorf("discovery %s is not pending", discoveryID)
+	}
+
+	now := time.Now().UTC()
+	item := machine.Machine{
+		ID:             uuid.NewString(),
+		SiteID:         record.SiteID,
+		Hostname:       record.Hostname,
+		SerialNumber:   record.SerialNumber,
+		Architecture:   record.Architecture,
+		LifecycleState: machine.StateEnlisted,
+		PowerState:     machine.PowerStateUnknown,
+		Labels:         map[string]string{},
+		Interfaces:     append([]machine.Interface(nil), record.Interfaces...),
+		Disks:          append([]machine.Disk(nil), record.Disks...),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if err := s.repo.CreateMachine(ctx, item); err != nil {
+		return machine.Machine{}, fmt.Errorf("create machine from discovery: %w", err)
+	}
+
+	record.Status = discovery.StatusAccepted
+	record.AcceptedMachineID = item.ID
+	record.UpdatedAt = now
+	if err := s.repo.UpdateDiscovery(ctx, record); err != nil {
+		return machine.Machine{}, fmt.Errorf("update discovery: %w", err)
+	}
+
+	s.writeAudit(ctx, actor, "machine", item.ID, "machine.created_from_discovery", "succeeded", map[string]string{
+		"discoveryId": discoveryID,
+	})
+	s.writeAudit(ctx, actor, "discovery", discoveryID, "discovery.accepted", "succeeded", map[string]string{
+		"machineId": item.ID,
+	})
+	return item, nil
+}
+
+func (s *Service) HandleDiscoveryReport(ctx context.Context, report messaging.DiscoveryReport) error {
+	if _, err := s.repo.GetSite(ctx, report.SiteID); err != nil {
+		return fmt.Errorf("get site: %w", err)
+	}
+	if report.AgentID != "" {
+		if _, err := s.repo.GetAgent(ctx, report.AgentID); err != nil {
+			return fmt.Errorf("get agent: %w", err)
+		}
+	}
+	now := time.Now().UTC()
+	item := discovery.Record{
+		ID:           uuid.NewString(),
+		SiteID:       report.SiteID,
+		AgentID:      report.AgentID,
+		Source:       report.Source,
+		Hostname:     report.Hostname,
+		SerialNumber: report.SerialNumber,
+		Architecture: report.Architecture,
+		Interfaces:   append([]machine.Interface(nil), report.Interfaces...),
+		Disks:        append([]machine.Disk(nil), report.Disks...),
+		Status:       discovery.StatusPending,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := s.repo.CreateDiscovery(ctx, item); err != nil {
+		return fmt.Errorf("create discovery: %w", err)
+	}
+	_ = s.repo.CreateAuditEvent(ctx, audit.Event{
+		ID:           uuid.NewString(),
+		ActorType:    "agent",
+		ActorID:      report.AgentID,
+		ResourceType: "discovery",
+		ResourceID:   item.ID,
+		Action:       "discovery.reported",
+		Timestamp:    now,
+		Outcome:      "succeeded",
+		Metadata: map[string]string{
+			"siteId": report.SiteID,
+			"source": report.Source,
+		},
+	})
+	return nil
+}
+
+func (s *Service) GetSiteHealth(ctx context.Context, actor Actor, siteID string) (site.Health, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return site.Health{}, ErrForbidden
+	}
+	siteRecord, err := s.repo.GetSite(ctx, siteID)
+	if err != nil {
+		return site.Health{}, err
+	}
+	agents, err := s.repo.ListAgents(ctx, siteID)
+	if err != nil {
+		return site.Health{}, err
+	}
+	discoveries, err := s.repo.ListDiscoveries(ctx, siteID)
+	if err != nil {
+		return site.Health{}, err
+	}
+
+	health := site.Health{
+		SiteID: siteID,
+		Status: siteRecord.Status,
+	}
+	now := time.Now().UTC()
+	for _, agent := range agents {
+		health.RegisteredAgents++
+		if agent.LastHeartbeatAt.IsZero() {
+			health.StaleAgents++
+			continue
+		}
+		if health.LastHeartbeatAt.IsZero() || agent.LastHeartbeatAt.After(health.LastHeartbeatAt) {
+			health.LastHeartbeatAt = agent.LastHeartbeatAt
+		}
+		if now.Sub(agent.LastHeartbeatAt) <= staleHeartbeatThreshold {
+			health.ActiveAgents++
+			continue
+		}
+		health.StaleAgents++
+	}
+	for _, item := range discoveries {
+		if item.Status == discovery.StatusPending {
+			health.PendingDiscoveries++
+		}
+	}
+	if health.RegisteredAgents > 0 && health.ActiveAgents == 0 {
+		health.Status = site.StatusDegraded
+	} else if health.ActiveAgents > 0 {
+		health.Status = site.StatusActive
+	}
+	return health, nil
+}
+
 func (s *Service) Subscribe(bus messaging.Bus) error {
 	if err := bus.Subscribe(messaging.WorkflowStatusSubject(), func(ctx context.Context, payload []byte) error {
-		var update messaging.WorkflowStatus
-		if err := json.Unmarshal(payload, &update); err != nil {
+		update, err := decodeEnvelopePayload[messaging.WorkflowStatus](payload)
+		if err != nil {
 			return err
 		}
 		return s.HandleWorkflowStatus(ctx, update)
 	}); err != nil {
 		return err
 	}
+	if err := bus.Subscribe("sprout.v1.site.*.discoveries", func(ctx context.Context, payload []byte) error {
+		report, err := decodeEnvelopePayload[messaging.DiscoveryReport](payload)
+		if err != nil {
+			return err
+		}
+		return s.HandleDiscoveryReport(ctx, report)
+	}); err != nil {
+		return err
+	}
 	return bus.Subscribe("sprout.v1.site.*.heartbeats", func(ctx context.Context, payload []byte) error {
-		var heartbeat messaging.Heartbeat
-		if err := json.Unmarshal(payload, &heartbeat); err != nil {
+		heartbeat, err := decodeEnvelopePayload[messaging.Heartbeat](payload)
+		if err != nil {
 			return err
 		}
 		return s.HandleHeartbeat(ctx, heartbeat)
@@ -530,4 +716,32 @@ func cloneMap(input map[string]string) map[string]string {
 		out[key] = value
 	}
 	return out
+}
+
+func (s *Service) ensureCapableAgent(ctx context.Context, siteID string, kind workflow.Type) error {
+	agents, err := s.repo.ListAgents(ctx, siteID)
+	if err != nil {
+		return fmt.Errorf("list agents: %w", err)
+	}
+	for _, agent := range agents {
+		for _, capability := range agent.Capabilities {
+			if capability == string(kind) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("no capable agent registered for workflow type %s", kind)
+}
+
+func decodeEnvelopePayload[T any](payload []byte) (T, error) {
+	envelope, err := messaging.DecodeEnvelope[T](payload)
+	if err == nil && envelope.Metadata.SchemaVersion != "" {
+		return envelope.Payload, nil
+	}
+	var item T
+	if err := json.Unmarshal(payload, &item); err != nil {
+		var zero T
+		return zero, err
+	}
+	return item, nil
 }
