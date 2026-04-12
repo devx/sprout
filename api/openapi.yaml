@@ -15,6 +15,9 @@ servers:
 tags:
   - name: Health
   - name: Sites
+  - name: Artifacts
+  - name: Images
+  - name: Profiles
   - name: Machines
   - name: Workflows
   - name: Discoveries
@@ -157,6 +160,183 @@ paths:
                 $ref: '#/components/schemas/Machine'
         '400':
           $ref: '#/components/responses/BadRequest'
+  /v1/artifacts:
+    get:
+      tags: [Artifacts]
+      summary: List artifact sources
+      operationId: listArtifacts
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Artifact sources retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Artifact'
+                required: [items]
+    post:
+      tags: [Artifacts]
+      summary: Create an artifact source
+      operationId: createArtifact
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateArtifactRequest'
+      responses:
+        '201':
+          description: Artifact source created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/artifacts/{artifactId}:
+    get:
+      tags: [Artifacts]
+      summary: Get an artifact source
+      operationId: getArtifact
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ArtifactId'
+      responses:
+        '200':
+          description: Artifact source retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/images:
+    get:
+      tags: [Images]
+      summary: List provisioning images
+      operationId: listImages
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Images retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Image'
+                required: [items]
+    post:
+      tags: [Images]
+      summary: Create a provisioning image
+      operationId: createImage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateImageRequest'
+      responses:
+        '201':
+          description: Image created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Image'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/images/{imageId}:
+    get:
+      tags: [Images]
+      summary: Get a provisioning image
+      operationId: getImage
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ImageId'
+      responses:
+        '200':
+          description: Image retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Image'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/profiles:
+    get:
+      tags: [Profiles]
+      summary: List provisioning profiles
+      operationId: listProfiles
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Profiles retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Profile'
+                required: [items]
+    post:
+      tags: [Profiles]
+      summary: Create a provisioning profile
+      operationId: createProfile
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProfileRequest'
+      responses:
+        '201':
+          description: Profile created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/profiles/{profileId}:
+    get:
+      tags: [Profiles]
+      summary: Get a provisioning profile
+      operationId: getProfile
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProfileId'
+      responses:
+        '200':
+          description: Profile retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /v1/machines/{machineId}:
     get:
       tags: [Machines]
@@ -549,6 +729,24 @@ components:
       required: true
       schema:
         type: string
+    ArtifactId:
+      name: artifactId
+      in: path
+      required: true
+      schema:
+        type: string
+    ImageId:
+      name: imageId
+      in: path
+      required: true
+      schema:
+        type: string
+    ProfileId:
+      name: profileId
+      in: path
+      required: true
+      schema:
+        type: string
   responses:
     BadRequest:
       description: Invalid request
@@ -634,6 +832,98 @@ components:
           additionalProperties:
             type: string
       required: [name, slug]
+    Artifact:
+      type: object
+      properties:
+        id:
+          type: string
+        ref:
+          type: string
+        name:
+          type: string
+        backend:
+          type: string
+          enum: [filesystem, s3]
+        baseUrl:
+          type: string
+        bucket:
+          type: string
+        prefix:
+          type: string
+      required: [id, ref, name, backend, baseUrl]
+    CreateArtifactRequest:
+      type: object
+      properties:
+        ref:
+          type: string
+        name:
+          type: string
+        backend:
+          type: string
+          enum: [filesystem, s3]
+        baseUrl:
+          type: string
+        bucket:
+          type: string
+        prefix:
+          type: string
+      required: [ref, name, backend, baseUrl]
+    Image:
+      type: object
+      properties:
+        id:
+          type: string
+        ref:
+          type: string
+        name:
+          type: string
+        architecture:
+          type: string
+        artifactRef:
+          type: string
+        kernelPath:
+          type: string
+        initrdPath:
+          type: string
+      required: [id, ref, name, architecture, artifactRef, kernelPath, initrdPath]
+    CreateImageRequest:
+      type: object
+      properties:
+        ref:
+          type: string
+        name:
+          type: string
+        architecture:
+          type: string
+        artifactRef:
+          type: string
+        kernelPath:
+          type: string
+        initrdPath:
+          type: string
+      required: [ref, name, architecture, artifactRef, kernelPath, initrdPath]
+    Profile:
+      type: object
+      properties:
+        id:
+          type: string
+        ref:
+          type: string
+        name:
+          type: string
+        cloudConfigTemplate:
+          type: string
+      required: [id, ref, name, cloudConfigTemplate]
+    CreateProfileRequest:
+      type: object
+      properties:
+        ref:
+          type: string
+        name:
+          type: string
+        cloudConfigTemplate:
+          type: string
+      required: [ref, name, cloudConfigTemplate]
     Machine:
       type: object
       properties:

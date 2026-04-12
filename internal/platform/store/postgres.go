@@ -13,6 +13,7 @@ import (
 	"github.com/opencenter/openCenter-sprout/internal/core/audit"
 	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 )
@@ -323,6 +324,138 @@ func (p *Postgres) ListDiscoveries(ctx context.Context, siteID string) ([]discov
 	return items, rows.Err()
 }
 
+func (p *Postgres) CreateArtifact(ctx context.Context, item provisioning.Artifact) error {
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO artifacts(id, ref, name, backend, base_url, bucket, prefix, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	`, item.ID, item.Ref, item.Name, item.Backend, item.BaseURL, emptyString(item.Bucket), emptyString(item.Prefix), item.CreatedAt, item.UpdatedAt)
+	return err
+}
+
+func (p *Postgres) GetArtifactByRef(ctx context.Context, ref string) (provisioning.Artifact, error) {
+	row := p.pool.QueryRow(ctx, `
+		SELECT id, ref, name, backend, base_url, bucket, prefix, created_at, updated_at
+		FROM artifacts WHERE ref = $1
+	`, ref)
+	return scanArtifact(row)
+}
+
+func (p *Postgres) GetArtifact(ctx context.Context, id string) (provisioning.Artifact, error) {
+	row := p.pool.QueryRow(ctx, `
+		SELECT id, ref, name, backend, base_url, bucket, prefix, created_at, updated_at
+		FROM artifacts WHERE id = $1
+	`, id)
+	return scanArtifact(row)
+}
+
+func (p *Postgres) ListArtifacts(ctx context.Context) ([]provisioning.Artifact, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, ref, name, backend, base_url, bucket, prefix, created_at, updated_at
+		FROM artifacts ORDER BY ref
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []provisioning.Artifact{}
+	for rows.Next() {
+		item, err := scanArtifact(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (p *Postgres) CreateImage(ctx context.Context, item provisioning.Image) error {
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO images(id, ref, name, architecture, artifact_ref, kernel_path, initrd_path, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	`, item.ID, item.Ref, item.Name, item.Architecture, item.ArtifactRef, item.KernelPath, item.InitrdPath, item.CreatedAt, item.UpdatedAt)
+	return err
+}
+
+func (p *Postgres) GetImageByRef(ctx context.Context, ref string) (provisioning.Image, error) {
+	row := p.pool.QueryRow(ctx, `
+		SELECT id, ref, name, architecture, artifact_ref, kernel_path, initrd_path, created_at, updated_at
+		FROM images WHERE ref = $1
+	`, ref)
+	return scanImage(row)
+}
+
+func (p *Postgres) GetImage(ctx context.Context, id string) (provisioning.Image, error) {
+	row := p.pool.QueryRow(ctx, `
+		SELECT id, ref, name, architecture, artifact_ref, kernel_path, initrd_path, created_at, updated_at
+		FROM images WHERE id = $1
+	`, id)
+	return scanImage(row)
+}
+
+func (p *Postgres) ListImages(ctx context.Context) ([]provisioning.Image, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, ref, name, architecture, artifact_ref, kernel_path, initrd_path, created_at, updated_at
+		FROM images ORDER BY ref
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []provisioning.Image{}
+	for rows.Next() {
+		item, err := scanImage(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (p *Postgres) CreateProfile(ctx context.Context, item provisioning.Profile) error {
+	_, err := p.pool.Exec(ctx, `
+		INSERT INTO profiles(id, ref, name, cloud_config_template, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`, item.ID, item.Ref, item.Name, item.CloudConfigTemplate, item.CreatedAt, item.UpdatedAt)
+	return err
+}
+
+func (p *Postgres) GetProfileByRef(ctx context.Context, ref string) (provisioning.Profile, error) {
+	row := p.pool.QueryRow(ctx, `
+		SELECT id, ref, name, cloud_config_template, created_at, updated_at
+		FROM profiles WHERE ref = $1
+	`, ref)
+	return scanProfile(row)
+}
+
+func (p *Postgres) GetProfile(ctx context.Context, id string) (provisioning.Profile, error) {
+	row := p.pool.QueryRow(ctx, `
+		SELECT id, ref, name, cloud_config_template, created_at, updated_at
+		FROM profiles WHERE id = $1
+	`, id)
+	return scanProfile(row)
+}
+
+func (p *Postgres) ListProfiles(ctx context.Context) ([]provisioning.Profile, error) {
+	rows, err := p.pool.Query(ctx, `
+		SELECT id, ref, name, cloud_config_template, created_at, updated_at
+		FROM profiles ORDER BY ref
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []provisioning.Profile{}
+	for rows.Next() {
+		item, err := scanProfile(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (p *Postgres) CreateWorkflow(ctx context.Context, item workflow.Run) error {
 	input, err := marshalJSON(item.Input)
 	if err != nil {
@@ -584,6 +717,38 @@ func scanDiscovery(row scanner) (discovery.Record, error) {
 	}
 	if err := unmarshalJSON(disks, &item.Disks); err != nil {
 		return discovery.Record{}, err
+	}
+	return item, nil
+}
+
+func scanArtifact(row scanner) (provisioning.Artifact, error) {
+	var item provisioning.Artifact
+	var bucket *string
+	var prefix *string
+	if err := row.Scan(&item.ID, &item.Ref, &item.Name, &item.Backend, &item.BaseURL, &bucket, &prefix, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		return provisioning.Artifact{}, err
+	}
+	if bucket != nil {
+		item.Bucket = *bucket
+	}
+	if prefix != nil {
+		item.Prefix = *prefix
+	}
+	return item, nil
+}
+
+func scanImage(row scanner) (provisioning.Image, error) {
+	var item provisioning.Image
+	if err := row.Scan(&item.ID, &item.Ref, &item.Name, &item.Architecture, &item.ArtifactRef, &item.KernelPath, &item.InitrdPath, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		return provisioning.Image{}, err
+	}
+	return item, nil
+}
+
+func scanProfile(row scanner) (provisioning.Profile, error) {
+	var item provisioning.Profile
+	if err := row.Scan(&item.ID, &item.Ref, &item.Name, &item.CloudConfigTemplate, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		return provisioning.Profile{}, err
 	}
 	return item, nil
 }

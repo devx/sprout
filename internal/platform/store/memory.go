@@ -10,6 +10,7 @@ import (
 	"github.com/opencenter/openCenter-sprout/internal/core/audit"
 	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 )
@@ -30,6 +31,9 @@ type Memory struct {
 	agents      map[string]site.Agent
 	machines    map[string]machine.Machine
 	discoveries map[string]discovery.Record
+	artifacts   map[string]provisioning.Artifact
+	images      map[string]provisioning.Image
+	profiles    map[string]provisioning.Profile
 	workflows   map[string]workflow.Run
 	workflowEvt []workflow.Event
 	audits      []audit.Event
@@ -42,6 +46,9 @@ func NewMemory() *Memory {
 		agents:      map[string]site.Agent{},
 		machines:    map[string]machine.Machine{},
 		discoveries: map[string]discovery.Record{},
+		artifacts:   map[string]provisioning.Artifact{},
+		images:      map[string]provisioning.Image{},
+		profiles:    map[string]provisioning.Profile{},
 		workflows:   map[string]workflow.Run{},
 	}
 }
@@ -212,6 +219,123 @@ func (m *Memory) ListDiscoveries(_ context.Context, siteID string) ([]discovery.
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.Before(items[j].CreatedAt) })
+	return items, nil
+}
+
+func (m *Memory) CreateArtifact(_ context.Context, item provisioning.Artifact) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.artifacts[item.ID] = item
+	return nil
+}
+
+func (m *Memory) GetArtifactByRef(_ context.Context, ref string) (provisioning.Artifact, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, item := range m.artifacts {
+		if item.Ref == ref {
+			return item, nil
+		}
+	}
+	return provisioning.Artifact{}, ErrNotFound
+}
+
+func (m *Memory) GetArtifact(_ context.Context, id string) (provisioning.Artifact, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	item, ok := m.artifacts[id]
+	if !ok {
+		return provisioning.Artifact{}, ErrNotFound
+	}
+	return item, nil
+}
+
+func (m *Memory) ListArtifacts(_ context.Context) ([]provisioning.Artifact, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := []provisioning.Artifact{}
+	for _, item := range m.artifacts {
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Ref < items[j].Ref })
+	return items, nil
+}
+
+func (m *Memory) CreateImage(_ context.Context, item provisioning.Image) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.images[item.ID] = item
+	return nil
+}
+
+func (m *Memory) GetImageByRef(_ context.Context, ref string) (provisioning.Image, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, item := range m.images {
+		if item.Ref == ref {
+			return item, nil
+		}
+	}
+	return provisioning.Image{}, ErrNotFound
+}
+
+func (m *Memory) GetImage(_ context.Context, id string) (provisioning.Image, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	item, ok := m.images[id]
+	if !ok {
+		return provisioning.Image{}, ErrNotFound
+	}
+	return item, nil
+}
+
+func (m *Memory) ListImages(_ context.Context) ([]provisioning.Image, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := []provisioning.Image{}
+	for _, item := range m.images {
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Ref < items[j].Ref })
+	return items, nil
+}
+
+func (m *Memory) CreateProfile(_ context.Context, item provisioning.Profile) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.profiles[item.ID] = item
+	return nil
+}
+
+func (m *Memory) GetProfileByRef(_ context.Context, ref string) (provisioning.Profile, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, item := range m.profiles {
+		if item.Ref == ref {
+			return item, nil
+		}
+	}
+	return provisioning.Profile{}, ErrNotFound
+}
+
+func (m *Memory) GetProfile(_ context.Context, id string) (provisioning.Profile, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	item, ok := m.profiles[id]
+	if !ok {
+		return provisioning.Profile{}, ErrNotFound
+	}
+	return item, nil
+}
+
+func (m *Memory) ListProfiles(_ context.Context) ([]provisioning.Profile, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := []provisioning.Profile{}
+	for _, item := range m.profiles {
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Ref < items[j].Ref })
 	return items, nil
 }
 

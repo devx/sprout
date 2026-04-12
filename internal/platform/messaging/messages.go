@@ -5,17 +5,21 @@ import (
 
 	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 )
 
 type Assignment struct {
-	WorkflowID  string            `json:"workflowId"`
-	MachineID   string            `json:"machineId"`
-	SiteID      string            `json:"siteId"`
-	Type        workflow.Type     `json:"type"`
-	RequestedBy string            `json:"requestedBy"`
-	Machine     machine.Machine   `json:"machine"`
-	Input       map[string]string `json:"input"`
+	WorkflowID  string                 `json:"workflowId"`
+	MachineID   string                 `json:"machineId"`
+	SiteID      string                 `json:"siteId"`
+	Type        workflow.Type          `json:"type"`
+	RequestedBy string                 `json:"requestedBy"`
+	Machine     machine.Machine        `json:"machine"`
+	Input       map[string]string      `json:"input"`
+	Image       *provisioning.Image    `json:"image,omitempty"`
+	Profile     *provisioning.Profile  `json:"profile,omitempty"`
+	Artifact    *provisioning.Artifact `json:"artifact,omitempty"`
 }
 
 type Heartbeat struct {

@@ -119,6 +119,10 @@ make run-agent
 7. Use the CLI for machine lifecycle actions:
 
 ```bash
+go run ./cmd/sprout-cli artifacts create --ref ubuntu-cache --name "Ubuntu Cache" --backend filesystem --base-url http://localhost:8081/artifacts --prefix ubuntu/24.04
+go run ./cmd/sprout-cli images create --ref ubuntu-24.04 --name "Ubuntu 24.04" --architecture x86_64 --artifact-ref ubuntu-cache --kernel-path vmlinuz --initrd-path initrd
+go run ./cmd/sprout-cli profiles create --ref default --name "Default" --cloud-config-template '#cloud-config
+hostname: {{ hostname }}'
 go run ./cmd/sprout-cli machines create --site-id <site-id> --hostname node-01 --architecture x86_64
 go run ./cmd/sprout-cli machines commission <machine-id> --reason "commission for adoption"
 go run ./cmd/sprout-cli machines provision <machine-id> --image-ref ubuntu-24.04 --profile-ref default

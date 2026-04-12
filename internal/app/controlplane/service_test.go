@@ -7,6 +7,7 @@ import (
 
 	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
@@ -404,5 +405,169 @@ func TestGetSiteHealthReportsDegradedWhenHeartbeatMissing(t *testing.T) {
 	}
 	if health.ActiveAgents != 0 {
 		t.Fatalf("expected 0 active agents, got %d", health.ActiveAgents)
+	}
+}
+
+func TestProvisionWorkflowRequiresKnownImageAndProfileAndPublishesResolvedResources(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"provision"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	if _, err := svc.CreateArtifact(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateArtifactInput{
+		Ref:     "ubuntu-cache",
+		Name:    "Ubuntu Cache",
+		Backend: provisioning.ArtifactBackendFilesystem,
+		BaseURL: "http://cache.site.example.com/artifacts",
+		Prefix:  "ubuntu/24.04",
+	}); err != nil {
+		t.Fatalf("create artifact: %v", err)
+	}
+	if _, err := svc.CreateImage(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateImageInput{
+		Ref:          "ubuntu-24.04",
+		Name:         "Ubuntu 24.04",
+		Architecture: "x86_64",
+		ArtifactRef:  "ubuntu-cache",
+		KernelPath:   "vmlinuz",
+		InitrdPath:   "initrd",
+	}); err != nil {
+		t.Fatalf("create image: %v", err)
+	}
+	if _, err := svc.CreateProfile(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateProfileInput{
+		Ref:                 "default",
+		Name:                "Default",
+		CloudConfigTemplate: "#cloud-config\nhostname: {{ hostname }}\nwrite_files:\n  - path: /etc/sprout-image\n    content: {{ imageRef }}\n",
+	}); err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	host, err := svc.CreateMachine(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	run, err := svc.StartWorkflow(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, StartWorkflowInput{
+		MachineID:  host.ID,
+		Type:       workflow.TypeProvision,
+		Reason:     "provision",
+		ImageRef:   "ubuntu-24.04",
+		ProfileRef: "default",
+	})
+	if err != nil {
+		t.Fatalf("start workflow: %v", err)
+	}
+
+	messages, err := memStore.PendingOutbox(ctx)
+	if err != nil {
+		t.Fatalf("pending outbox: %v", err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected 1 outbox message, got %d", len(messages))
+	}
+
+	envelope, err := messaging.DecodeEnvelope[messaging.Assignment](messages[0].Payload)
+	if err != nil {
+		t.Fatalf("decode assignment envelope: %v", err)
+	}
+	if envelope.Payload.Image == nil || envelope.Payload.Image.Ref != "ubuntu-24.04" {
+		t.Fatalf("expected resolved image on assignment")
+	}
+	if envelope.Payload.Profile == nil || envelope.Payload.Profile.Ref != "default" {
+		t.Fatalf("expected resolved profile on assignment")
+	}
+	if envelope.Payload.Artifact == nil || envelope.Payload.Artifact.Ref != "ubuntu-cache" {
+		t.Fatalf("expected resolved artifact on assignment")
+	}
+	if run.Type != workflow.TypeProvision {
+		t.Fatalf("expected provision workflow, got %q", run.Type)
+	}
+}
+
+func TestProvisionWorkflowRejectsUnknownImageOrProfile(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"provision"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	host, err := svc.CreateMachine(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	_, err = svc.StartWorkflow(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, StartWorkflowInput{
+		MachineID:  host.ID,
+		Type:       workflow.TypeProvision,
+		Reason:     "provision",
+		ImageRef:   "missing-image",
+		ProfileRef: "missing-profile",
+	})
+	if err == nil {
+		t.Fatalf("expected provision workflow to reject missing image/profile")
+	}
+	if !strings.Contains(err.Error(), "unknown image") {
+		t.Fatalf("expected unknown image error, got %v", err)
 	}
 }

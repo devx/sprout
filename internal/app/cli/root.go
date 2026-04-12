@@ -27,6 +27,9 @@ func NewRootCommand(cfg Config) *cobra.Command {
 	root.AddCommand(
 		newSitesCommand(cfg, client),
 		newAgentsCommand(cfg, client),
+		newArtifactsCommand(cfg, client),
+		newImagesCommand(cfg, client),
+		newProfilesCommand(cfg, client),
 		newMachinesCommand(cfg, client),
 		newWorkflowsCommand(cfg, client),
 		newDiscoveriesCommand(cfg, client),
@@ -284,6 +287,148 @@ func newDiscoveriesCommand(cfg Config, client *http.Client) *cobra.Command {
 	}
 
 	cmd.AddCommand(list, get, accept)
+	return cmd
+}
+
+func newArtifactsCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "artifacts"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List artifact sources",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/artifacts", nil, cmd.OutOrStdout())
+		},
+	}
+	get := &cobra.Command{
+		Use:   "get <artifact-id>",
+		Short: "Get one artifact source",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/artifacts/"+args[0], nil, cmd.OutOrStdout())
+		},
+	}
+	create := &cobra.Command{
+		Use:   "create",
+		Short: "Create an artifact source",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ref, _ := cmd.Flags().GetString("ref")
+			name, _ := cmd.Flags().GetString("name")
+			backend, _ := cmd.Flags().GetString("backend")
+			baseURL, _ := cmd.Flags().GetString("base-url")
+			bucket, _ := cmd.Flags().GetString("bucket")
+			prefix, _ := cmd.Flags().GetString("prefix")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/artifacts", map[string]string{
+				"ref":     ref,
+				"name":    name,
+				"backend": backend,
+				"baseUrl": baseURL,
+				"bucket":  bucket,
+				"prefix":  prefix,
+			}, cmd.OutOrStdout())
+		},
+	}
+	create.Flags().String("ref", "", "artifact ref")
+	create.Flags().String("name", "", "artifact name")
+	create.Flags().String("backend", "filesystem", "artifact backend")
+	create.Flags().String("base-url", "", "artifact base URL")
+	create.Flags().String("bucket", "", "artifact bucket for s3")
+	create.Flags().String("prefix", "", "artifact prefix")
+	_ = create.MarkFlagRequired("ref")
+	_ = create.MarkFlagRequired("name")
+	_ = create.MarkFlagRequired("base-url")
+	cmd.AddCommand(list, get, create)
+	return cmd
+}
+
+func newImagesCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "images"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List provisioning images",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/images", nil, cmd.OutOrStdout())
+		},
+	}
+	get := &cobra.Command{
+		Use:   "get <image-id>",
+		Short: "Get one image",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/images/"+args[0], nil, cmd.OutOrStdout())
+		},
+	}
+	create := &cobra.Command{
+		Use:   "create",
+		Short: "Create a provisioning image",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ref, _ := cmd.Flags().GetString("ref")
+			name, _ := cmd.Flags().GetString("name")
+			architecture, _ := cmd.Flags().GetString("architecture")
+			artifactRef, _ := cmd.Flags().GetString("artifact-ref")
+			kernelPath, _ := cmd.Flags().GetString("kernel-path")
+			initrdPath, _ := cmd.Flags().GetString("initrd-path")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/images", map[string]string{
+				"ref":          ref,
+				"name":         name,
+				"architecture": architecture,
+				"artifactRef":  artifactRef,
+				"kernelPath":   kernelPath,
+				"initrdPath":   initrdPath,
+			}, cmd.OutOrStdout())
+		},
+	}
+	create.Flags().String("ref", "", "image ref")
+	create.Flags().String("name", "", "image name")
+	create.Flags().String("architecture", "", "image architecture")
+	create.Flags().String("artifact-ref", "", "artifact ref")
+	create.Flags().String("kernel-path", "vmlinuz", "kernel path")
+	create.Flags().String("initrd-path", "initrd", "initrd path")
+	_ = create.MarkFlagRequired("ref")
+	_ = create.MarkFlagRequired("name")
+	_ = create.MarkFlagRequired("architecture")
+	_ = create.MarkFlagRequired("artifact-ref")
+	cmd.AddCommand(list, get, create)
+	return cmd
+}
+
+func newProfilesCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "profiles"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List provisioning profiles",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/profiles", nil, cmd.OutOrStdout())
+		},
+	}
+	get := &cobra.Command{
+		Use:   "get <profile-id>",
+		Short: "Get one profile",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/profiles/"+args[0], nil, cmd.OutOrStdout())
+		},
+	}
+	create := &cobra.Command{
+		Use:   "create",
+		Short: "Create a provisioning profile",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ref, _ := cmd.Flags().GetString("ref")
+			name, _ := cmd.Flags().GetString("name")
+			cloudConfigTemplate, _ := cmd.Flags().GetString("cloud-config-template")
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/profiles", map[string]string{
+				"ref":                 ref,
+				"name":                name,
+				"cloudConfigTemplate": cloudConfigTemplate,
+			}, cmd.OutOrStdout())
+		},
+	}
+	create.Flags().String("ref", "", "profile ref")
+	create.Flags().String("name", "", "profile name")
+	create.Flags().String("cloud-config-template", "", "cloud-config template")
+	_ = create.MarkFlagRequired("ref")
+	_ = create.MarkFlagRequired("name")
+	_ = create.MarkFlagRequired("cloud-config-template")
+	cmd.AddCommand(list, get, create)
 	return cmd
 }
 

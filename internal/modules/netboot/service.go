@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
+	"github.com/opencenter/openCenter-sprout/internal/modules/artifacts"
 )
 
 type Config struct {
@@ -50,4 +52,36 @@ autoinstall:
   late-commands:
     - echo "%s" > /target/etc/sprout-image
 `, m.Hostname, imageRef), nil
+}
+
+func (s Service) RenderIPXEForProvisioning(m machine.Machine, image provisioning.Image, source provisioning.Artifact) (string, error) {
+	kernelURL, err := artifacts.ResolveURL(source, image.KernelPath)
+	if err != nil {
+		return "", err
+	}
+	initrdURL, err := artifacts.ResolveURL(source, image.InitrdPath)
+	if err != nil {
+		return "", err
+	}
+	metadataURL := strings.TrimRight(s.cfg.MetadataBaseURL, "/") + "/machines/" + m.ID + "/autoinstall"
+
+	return fmt.Sprintf(`#!ipxe
+dhcp
+kernel %s ip=dhcp autoinstall ds=nocloud-net;s=%s/
+initrd %s
+boot
+`, kernelURL, metadataURL, initrdURL), nil
+}
+
+func (s Service) RenderAutoinstallForProvisioning(m machine.Machine, image provisioning.Image, profile provisioning.Profile) (string, error) {
+	if m.Hostname == "" {
+		return "", fmt.Errorf("hostname is required")
+	}
+	template := profile.CloudConfigTemplate
+	if template == "" {
+		return s.RenderAutoinstall(m, image.Ref)
+	}
+	document := strings.ReplaceAll(template, "{{ hostname }}", m.Hostname)
+	document = strings.ReplaceAll(document, "{{ imageRef }}", image.Ref)
+	return document, nil
 }

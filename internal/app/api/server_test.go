@@ -11,6 +11,7 @@ import (
 	"github.com/opencenter/openCenter-sprout/internal/app/controlplane"
 	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
@@ -308,6 +309,68 @@ func TestDiscoveriesAcceptAndSiteHealthEndpoints(t *testing.T) {
 	handler.ServeHTTP(healthResp, healthReq)
 	if healthResp.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", healthResp.Code, healthResp.Body.String())
+	}
+}
+
+func TestProvisioningResourceEndpoints(t *testing.T) {
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"operator-token": {Subject: "operator-1", Groups: []string{"sprout-operators"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	artifactReq := httptest.NewRequest(http.MethodPost, "/v1/artifacts", bytes.NewBufferString(`{"ref":"ubuntu-cache","name":"Ubuntu Cache","backend":"filesystem","baseUrl":"http://cache.site.example.com/artifacts","prefix":"ubuntu/24.04"}`))
+	artifactReq.Header.Set("Authorization", "Bearer operator-token")
+	artifactReq.Header.Set("Content-Type", "application/json")
+	artifactResp := httptest.NewRecorder()
+	handler.ServeHTTP(artifactResp, artifactReq)
+	if artifactResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", artifactResp.Code, artifactResp.Body.String())
+	}
+
+	imageReq := httptest.NewRequest(http.MethodPost, "/v1/images", bytes.NewBufferString(`{"ref":"ubuntu-24.04","name":"Ubuntu 24.04","architecture":"x86_64","artifactRef":"ubuntu-cache","kernelPath":"vmlinuz","initrdPath":"initrd"}`))
+	imageReq.Header.Set("Authorization", "Bearer operator-token")
+	imageReq.Header.Set("Content-Type", "application/json")
+	imageResp := httptest.NewRecorder()
+	handler.ServeHTTP(imageResp, imageReq)
+	if imageResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", imageResp.Code, imageResp.Body.String())
+	}
+
+	profileReq := httptest.NewRequest(http.MethodPost, "/v1/profiles", bytes.NewBufferString("{\"ref\":\"default\",\"name\":\"Default\",\"cloudConfigTemplate\":\"#cloud-config\\nhostname: {{ hostname }}\\n\"}"))
+	profileReq.Header.Set("Authorization", "Bearer operator-token")
+	profileReq.Header.Set("Content-Type", "application/json")
+	profileResp := httptest.NewRecorder()
+	handler.ServeHTTP(profileResp, profileReq)
+	if profileResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", profileResp.Code, profileResp.Body.String())
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/v1/images", nil)
+	listReq.Header.Set("Authorization", "Bearer operator-token")
+	listResp := httptest.NewRecorder()
+	handler.ServeHTTP(listResp, listReq)
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", listResp.Code, listResp.Body.String())
+	}
+
+	var payload struct {
+		Items []provisioning.Image `json:"items"`
+	}
+	if err := json.NewDecoder(listResp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode image payload: %v", err)
+	}
+	if len(payload.Items) != 1 || payload.Items[0].Ref != "ubuntu-24.04" {
+		t.Fatalf("expected created image in list response")
 	}
 }
 

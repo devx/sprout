@@ -116,10 +116,32 @@ func (a *Agent) handleAssignment(ctx context.Context, assignment messaging.Assig
 			}},
 		})
 	case workflow.TypeProvision:
-		if _, err := a.netboot.RenderIPXE(assignment.Machine, assignment.Input["imageRef"]); err != nil {
+		if err := a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:    assignment.WorkflowID,
+			MachineID:     assignment.MachineID,
+			SiteID:        assignment.SiteID,
+			AgentID:       a.cfg.AgentID,
+			Type:          assignment.Type,
+			Status:        workflow.StatusRunning,
+			ResultSummary: "resolving provisioning artifacts",
+		}); err != nil {
+			return err
+		}
+		if _, err := a.renderIPXE(assignment); err != nil {
 			return a.fail(ctx, assignment, err)
 		}
-		if _, err := a.netboot.RenderAutoinstall(assignment.Machine, assignment.Input["imageRef"]); err != nil {
+		if err := a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:    assignment.WorkflowID,
+			MachineID:     assignment.MachineID,
+			SiteID:        assignment.SiteID,
+			AgentID:       a.cfg.AgentID,
+			Type:          assignment.Type,
+			Status:        workflow.StatusRunning,
+			ResultSummary: "rendering autoinstall profile",
+		}); err != nil {
+			return err
+		}
+		if _, err := a.renderAutoinstall(assignment); err != nil {
 			return a.fail(ctx, assignment, err)
 		}
 		return a.publishStatus(ctx, messaging.WorkflowStatus{
@@ -178,7 +200,7 @@ func (a *Agent) Handler() http.Handler {
 			http.Error(w, "machine not cached", http.StatusNotFound)
 			return
 		}
-		script, err := a.netboot.RenderIPXE(assignment.Machine, assignment.Input["imageRef"])
+		script, err := a.renderIPXE(assignment)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -192,7 +214,7 @@ func (a *Agent) Handler() http.Handler {
 			http.Error(w, "machine not cached", http.StatusNotFound)
 			return
 		}
-		document, err := a.netboot.RenderAutoinstall(assignment.Machine, assignment.Input["imageRef"])
+		document, err := a.renderAutoinstall(assignment)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -265,4 +287,18 @@ func decodeAssignment(payload []byte) (messaging.Assignment, error) {
 		return messaging.Assignment{}, err
 	}
 	return assignment, nil
+}
+
+func (a *Agent) renderIPXE(assignment messaging.Assignment) (string, error) {
+	if assignment.Image != nil && assignment.Artifact != nil {
+		return a.netboot.RenderIPXEForProvisioning(assignment.Machine, *assignment.Image, *assignment.Artifact)
+	}
+	return a.netboot.RenderIPXE(assignment.Machine, assignment.Input["imageRef"])
+}
+
+func (a *Agent) renderAutoinstall(assignment messaging.Assignment) (string, error) {
+	if assignment.Image != nil && assignment.Profile != nil {
+		return a.netboot.RenderAutoinstallForProvisioning(assignment.Machine, *assignment.Image, *assignment.Profile)
+	}
+	return a.netboot.RenderAutoinstall(assignment.Machine, assignment.Input["imageRef"])
 }

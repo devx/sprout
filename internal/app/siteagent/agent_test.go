@@ -7,6 +7,7 @@ import (
 
 	"github.com/opencenter/openCenter-sprout/internal/app/controlplane"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
@@ -103,6 +104,118 @@ func TestCommissionAssignmentUpdatesWorkflowAndMachineFacts(t *testing.T) {
 	}
 	if len(updatedMachine.Interfaces) == 0 || len(updatedMachine.Disks) == 0 {
 		t.Fatalf("expected machine facts to be populated")
+	}
+}
+
+func TestProvisionAssignmentPublishesProgressEventsAndSucceeds(t *testing.T) {
+	ctx := context.Background()
+	repo := store.NewMemory()
+	bus := messaging.NewInMemoryBus()
+	svc := controlplane.NewService(repo, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, controlplane.Actor{Subject: "admin-1", Role: auth.RoleAdmin}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	agentRecord, err := svc.RegisterAgent(ctx, "sprout-registration-token", controlplane.RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"provision"},
+	}, "sprout-registration-token")
+	if err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	if _, err := svc.CreateArtifact(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateArtifactInput{
+		Ref:     "ubuntu-cache",
+		Name:    "Ubuntu Cache",
+		Backend: provisioning.ArtifactBackendFilesystem,
+		BaseURL: "http://cache.site.example.com/artifacts",
+		Prefix:  "ubuntu/24.04",
+	}); err != nil {
+		t.Fatalf("create artifact: %v", err)
+	}
+	if _, err := svc.CreateImage(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateImageInput{
+		Ref:          "ubuntu-24.04",
+		Name:         "Ubuntu 24.04",
+		Architecture: "x86_64",
+		ArtifactRef:  "ubuntu-cache",
+		KernelPath:   "vmlinuz",
+		InitrdPath:   "initrd",
+	}); err != nil {
+		t.Fatalf("create image: %v", err)
+	}
+	if _, err := svc.CreateProfile(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateProfileInput{
+		Ref:                 "default",
+		Name:                "Default",
+		CloudConfigTemplate: "#cloud-config\nhostname: {{ hostname }}\n",
+	}); err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	host, err := svc.CreateMachine(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	if err := svc.Subscribe(bus); err != nil {
+		t.Fatalf("subscribe control plane: %v", err)
+	}
+	agent := New(AgentConfig{
+		AgentID:      agentRecord.ID,
+		AgentName:    agentRecord.AgentName,
+		SiteID:       agentRecord.SiteID,
+		SiteSlug:     siteRecord.Slug,
+		Subject:      agentRecord.Subject,
+		HTTPAddr:     ":0",
+		Registration: "sprout-registration-token",
+	}, bus, Handlers{
+		PowerCycler: stubPowerCycler{},
+		NetbootURL:  "http://boot.site.example.com",
+		MetadataURL: "http://metadata.site.example.com",
+		HTTPClient:  http.DefaultClient,
+	})
+	if err := agent.Start(ctx); err != nil {
+		t.Fatalf("start agent: %v", err)
+	}
+
+	run, err := svc.StartWorkflow(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.StartWorkflowInput{
+		MachineID:  host.ID,
+		Type:       workflow.TypeProvision,
+		Reason:     "provision",
+		ImageRef:   "ubuntu-24.04",
+		ProfileRef: "default",
+	})
+	if err != nil {
+		t.Fatalf("start workflow: %v", err)
+	}
+
+	dispatcher := outbox.NewDispatcher(repo, bus)
+	if err := dispatcher.FlushOnce(ctx); err != nil {
+		t.Fatalf("flush outbox: %v", err)
+	}
+
+	events, err := svc.ListWorkflowEvents(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, run.ID)
+	if err != nil {
+		t.Fatalf("list workflow events: %v", err)
+	}
+	if len(events) < 4 {
+		t.Fatalf("expected provisioning progress events, got %d", len(events))
+	}
+	if events[len(events)-1].Status != workflow.StatusSucceeded {
+		t.Fatalf("expected final event succeeded, got %q", events[len(events)-1].Status)
 	}
 }
 

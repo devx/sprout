@@ -12,6 +12,7 @@ import (
 	"github.com/opencenter/openCenter-sprout/internal/core/audit"
 	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
@@ -39,6 +40,18 @@ type repository interface {
 	GetDiscovery(ctx context.Context, id string) (discovery.Record, error)
 	UpdateDiscovery(ctx context.Context, item discovery.Record) error
 	ListDiscoveries(ctx context.Context, siteID string) ([]discovery.Record, error)
+	CreateArtifact(ctx context.Context, item provisioning.Artifact) error
+	GetArtifactByRef(ctx context.Context, ref string) (provisioning.Artifact, error)
+	GetArtifact(ctx context.Context, id string) (provisioning.Artifact, error)
+	ListArtifacts(ctx context.Context) ([]provisioning.Artifact, error)
+	CreateImage(ctx context.Context, item provisioning.Image) error
+	GetImageByRef(ctx context.Context, ref string) (provisioning.Image, error)
+	GetImage(ctx context.Context, id string) (provisioning.Image, error)
+	ListImages(ctx context.Context) ([]provisioning.Image, error)
+	CreateProfile(ctx context.Context, item provisioning.Profile) error
+	GetProfileByRef(ctx context.Context, ref string) (provisioning.Profile, error)
+	GetProfile(ctx context.Context, id string) (provisioning.Profile, error)
+	ListProfiles(ctx context.Context) ([]provisioning.Profile, error)
 	CreateWorkflow(ctx context.Context, item workflow.Run) error
 	GetWorkflow(ctx context.Context, id string) (workflow.Run, error)
 	UpdateWorkflow(ctx context.Context, item workflow.Run) error
@@ -96,6 +109,30 @@ type RegisterAgentInput struct {
 	AgentName    string
 	Version      string
 	Capabilities []string
+}
+
+type CreateArtifactInput struct {
+	Ref     string
+	Name    string
+	Backend provisioning.ArtifactBackend
+	BaseURL string
+	Bucket  string
+	Prefix  string
+}
+
+type CreateImageInput struct {
+	Ref          string
+	Name         string
+	Architecture string
+	ArtifactRef  string
+	KernelPath   string
+	InitrdPath   string
+}
+
+type CreateProfileInput struct {
+	Ref                 string
+	Name                string
+	CloudConfigTemplate string
 }
 
 const staleHeartbeatThreshold = 5 * time.Minute
@@ -185,6 +222,117 @@ func (s *Service) CreateMachine(ctx context.Context, actor Actor, input CreateMa
 	}
 	s.writeAudit(ctx, actor, "machine", item.ID, "machine.created", "succeeded", map[string]string{"siteId": item.SiteID})
 	return item, nil
+}
+
+func (s *Service) CreateArtifact(ctx context.Context, actor Actor, input CreateArtifactInput) (provisioning.Artifact, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionWrite) {
+		return provisioning.Artifact{}, ErrForbidden
+	}
+	now := time.Now().UTC()
+	item := provisioning.Artifact{
+		ID:        uuid.NewString(),
+		Ref:       input.Ref,
+		Name:      input.Name,
+		Backend:   input.Backend,
+		BaseURL:   input.BaseURL,
+		Bucket:    input.Bucket,
+		Prefix:    input.Prefix,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := s.repo.CreateArtifact(ctx, item); err != nil {
+		return provisioning.Artifact{}, err
+	}
+	s.writeAudit(ctx, actor, "artifact", item.ID, "artifact.created", "succeeded", map[string]string{"ref": item.Ref})
+	return item, nil
+}
+
+func (s *Service) ListArtifacts(ctx context.Context, actor Actor) ([]provisioning.Artifact, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return nil, ErrForbidden
+	}
+	return s.repo.ListArtifacts(ctx)
+}
+
+func (s *Service) GetArtifact(ctx context.Context, actor Actor, artifactID string) (provisioning.Artifact, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return provisioning.Artifact{}, ErrForbidden
+	}
+	return s.repo.GetArtifact(ctx, artifactID)
+}
+
+func (s *Service) CreateImage(ctx context.Context, actor Actor, input CreateImageInput) (provisioning.Image, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionWrite) {
+		return provisioning.Image{}, ErrForbidden
+	}
+	if _, err := s.repo.GetArtifactByRef(ctx, input.ArtifactRef); err != nil {
+		return provisioning.Image{}, fmt.Errorf("get artifact by ref: %w", err)
+	}
+	now := time.Now().UTC()
+	item := provisioning.Image{
+		ID:           uuid.NewString(),
+		Ref:          input.Ref,
+		Name:         input.Name,
+		Architecture: input.Architecture,
+		ArtifactRef:  input.ArtifactRef,
+		KernelPath:   input.KernelPath,
+		InitrdPath:   input.InitrdPath,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := s.repo.CreateImage(ctx, item); err != nil {
+		return provisioning.Image{}, err
+	}
+	s.writeAudit(ctx, actor, "image", item.ID, "image.created", "succeeded", map[string]string{"ref": item.Ref})
+	return item, nil
+}
+
+func (s *Service) ListImages(ctx context.Context, actor Actor) ([]provisioning.Image, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return nil, ErrForbidden
+	}
+	return s.repo.ListImages(ctx)
+}
+
+func (s *Service) GetImage(ctx context.Context, actor Actor, imageID string) (provisioning.Image, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return provisioning.Image{}, ErrForbidden
+	}
+	return s.repo.GetImage(ctx, imageID)
+}
+
+func (s *Service) CreateProfile(ctx context.Context, actor Actor, input CreateProfileInput) (provisioning.Profile, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionWrite) {
+		return provisioning.Profile{}, ErrForbidden
+	}
+	now := time.Now().UTC()
+	item := provisioning.Profile{
+		ID:                  uuid.NewString(),
+		Ref:                 input.Ref,
+		Name:                input.Name,
+		CloudConfigTemplate: input.CloudConfigTemplate,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+	}
+	if err := s.repo.CreateProfile(ctx, item); err != nil {
+		return provisioning.Profile{}, err
+	}
+	s.writeAudit(ctx, actor, "profile", item.ID, "profile.created", "succeeded", map[string]string{"ref": item.Ref})
+	return item, nil
+}
+
+func (s *Service) ListProfiles(ctx context.Context, actor Actor) ([]provisioning.Profile, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return nil, ErrForbidden
+	}
+	return s.repo.ListProfiles(ctx)
+}
+
+func (s *Service) GetProfile(ctx context.Context, actor Actor, profileID string) (provisioning.Profile, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return provisioning.Profile{}, ErrForbidden
+	}
+	return s.repo.GetProfile(ctx, profileID)
 }
 
 func (s *Service) ListMachines(ctx context.Context, actor Actor, siteID string) ([]machine.Machine, error) {
@@ -301,6 +449,18 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 	if err := s.ensureCapableAgent(ctx, siteRecord.ID, input.Type); err != nil {
 		return workflow.Run{}, err
 	}
+	var image *provisioning.Image
+	var profile *provisioning.Profile
+	var artifact *provisioning.Artifact
+	if input.Type == workflow.TypeProvision {
+		resolvedImage, resolvedProfile, resolvedArtifact, err := s.resolveProvisioningResources(ctx, input.ImageRef, input.ProfileRef)
+		if err != nil {
+			return workflow.Run{}, err
+		}
+		image = resolvedImage
+		profile = resolvedProfile
+		artifact = resolvedArtifact
+	}
 
 	nextState, err := desiredStateForWorkflow(host.LifecycleState, input.Type)
 	if err != nil {
@@ -354,6 +514,9 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 		RequestedBy: actor.Subject,
 		Machine:     host,
 		Input:       run.Input,
+		Image:       image,
+		Profile:     profile,
+		Artifact:    artifact,
 	}))
 	if err != nil {
 		return workflow.Run{}, fmt.Errorf("marshal assignment: %w", err)
@@ -731,6 +894,22 @@ func (s *Service) ensureCapableAgent(ctx context.Context, siteID string, kind wo
 		}
 	}
 	return fmt.Errorf("no capable agent registered for workflow type %s", kind)
+}
+
+func (s *Service) resolveProvisioningResources(ctx context.Context, imageRef, profileRef string) (*provisioning.Image, *provisioning.Profile, *provisioning.Artifact, error) {
+	image, err := s.repo.GetImageByRef(ctx, imageRef)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("unknown image %q", imageRef)
+	}
+	profile, err := s.repo.GetProfileByRef(ctx, profileRef)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("unknown profile %q", profileRef)
+	}
+	artifact, err := s.repo.GetArtifactByRef(ctx, image.ArtifactRef)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("unknown artifact %q", image.ArtifactRef)
+	}
+	return &image, &profile, &artifact, nil
 }
 
 func decodeEnvelopePayload[T any](payload []byte) (T, error) {

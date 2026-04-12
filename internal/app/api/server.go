@@ -10,6 +10,7 @@ import (
 
 	"github.com/opencenter/openCenter-sprout/internal/app/controlplane"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
 )
@@ -118,6 +119,129 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 		})
 		r.Get("/v1/agents/{agentId}", func(w http.ResponseWriter, r *http.Request) {
 			item, err := service.GetAgent(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "agentId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, item)
+		})
+
+		r.Get("/v1/artifacts", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListArtifacts(r.Context(), actorFromContext(r.Context()))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Post("/v1/artifacts", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Ref     string `json:"ref"`
+				Name    string `json:"name"`
+				Backend string `json:"backend"`
+				BaseURL string `json:"baseUrl"`
+				Bucket  string `json:"bucket"`
+				Prefix  string `json:"prefix"`
+			}
+			if !decodeJSON(w, r, &req) {
+				return
+			}
+			item, err := service.CreateArtifact(r.Context(), actorFromContext(r.Context()), controlplane.CreateArtifactInput{
+				Ref:     req.Ref,
+				Name:    req.Name,
+				Backend: provisioning.ArtifactBackend(req.Backend),
+				BaseURL: req.BaseURL,
+				Bucket:  req.Bucket,
+				Prefix:  req.Prefix,
+			})
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, item)
+		})
+		r.Get("/v1/artifacts/{artifactId}", func(w http.ResponseWriter, r *http.Request) {
+			item, err := service.GetArtifact(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "artifactId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, item)
+		})
+
+		r.Get("/v1/images", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListImages(r.Context(), actorFromContext(r.Context()))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Post("/v1/images", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Ref          string `json:"ref"`
+				Name         string `json:"name"`
+				Architecture string `json:"architecture"`
+				ArtifactRef  string `json:"artifactRef"`
+				KernelPath   string `json:"kernelPath"`
+				InitrdPath   string `json:"initrdPath"`
+			}
+			if !decodeJSON(w, r, &req) {
+				return
+			}
+			item, err := service.CreateImage(r.Context(), actorFromContext(r.Context()), controlplane.CreateImageInput{
+				Ref:          req.Ref,
+				Name:         req.Name,
+				Architecture: req.Architecture,
+				ArtifactRef:  req.ArtifactRef,
+				KernelPath:   req.KernelPath,
+				InitrdPath:   req.InitrdPath,
+			})
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, item)
+		})
+		r.Get("/v1/images/{imageId}", func(w http.ResponseWriter, r *http.Request) {
+			item, err := service.GetImage(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "imageId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, item)
+		})
+
+		r.Get("/v1/profiles", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListProfiles(r.Context(), actorFromContext(r.Context()))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Post("/v1/profiles", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Ref                 string `json:"ref"`
+				Name                string `json:"name"`
+				CloudConfigTemplate string `json:"cloudConfigTemplate"`
+			}
+			if !decodeJSON(w, r, &req) {
+				return
+			}
+			item, err := service.CreateProfile(r.Context(), actorFromContext(r.Context()), controlplane.CreateProfileInput{
+				Ref:                 req.Ref,
+				Name:                req.Name,
+				CloudConfigTemplate: req.CloudConfigTemplate,
+			})
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, item)
+		})
+		r.Get("/v1/profiles/{profileId}", func(w http.ResponseWriter, r *http.Request) {
+			item, err := service.GetProfile(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "profileId"))
 			if err != nil {
 				writeControlPlaneError(w, err)
 				return
