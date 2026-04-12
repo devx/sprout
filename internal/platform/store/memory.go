@@ -1,0 +1,267 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/opencenter/openCenter-sprout/internal/core/audit"
+	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/site"
+	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
+)
+
+var ErrNotFound = errors.New("not found")
+
+type OutboxMessage struct {
+	ID          string
+	Subject     string
+	Payload     []byte
+	CreatedAt   time.Time
+	PublishedAt *time.Time
+}
+
+type Memory struct {
+	mu          sync.RWMutex
+	sites       map[string]site.Site
+	agents      map[string]site.Agent
+	machines    map[string]machine.Machine
+	workflows   map[string]workflow.Run
+	workflowEvt []workflow.Event
+	audits      []audit.Event
+	outbox      []OutboxMessage
+}
+
+func NewMemory() *Memory {
+	return &Memory{
+		sites:     map[string]site.Site{},
+		agents:    map[string]site.Agent{},
+		machines:  map[string]machine.Machine{},
+		workflows: map[string]workflow.Run{},
+	}
+}
+
+func (m *Memory) CreateSite(_ context.Context, item site.Site) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sites[item.ID] = item
+	return nil
+}
+
+func (m *Memory) GetSite(_ context.Context, id string) (site.Site, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	item, ok := m.sites[id]
+	if !ok {
+		return site.Site{}, ErrNotFound
+	}
+	return item, nil
+}
+
+func (m *Memory) GetSiteBySlug(_ context.Context, slug string) (site.Site, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, item := range m.sites {
+		if item.Slug == slug {
+			return item, nil
+		}
+	}
+	return site.Site{}, ErrNotFound
+}
+
+func (m *Memory) ListSites(_ context.Context) ([]site.Site, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := make([]site.Site, 0, len(m.sites))
+	for _, item := range m.sites {
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+	return items, nil
+}
+
+func (m *Memory) UpdateSite(_ context.Context, item site.Site) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.sites[item.ID]; !ok {
+		return ErrNotFound
+	}
+	m.sites[item.ID] = item
+	return nil
+}
+
+func (m *Memory) CreateAgent(_ context.Context, item site.Agent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.agents[item.ID] = item
+	return nil
+}
+
+func (m *Memory) GetAgent(_ context.Context, id string) (site.Agent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	item, ok := m.agents[id]
+	if !ok {
+		return site.Agent{}, ErrNotFound
+	}
+	return item, nil
+}
+
+func (m *Memory) ListAgents(_ context.Context, siteID string) ([]site.Agent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := []site.Agent{}
+	for _, item := range m.agents {
+		if siteID == "" || item.SiteID == siteID {
+			items = append(items, item)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].AgentName < items[j].AgentName })
+	return items, nil
+}
+
+func (m *Memory) UpdateAgent(_ context.Context, item site.Agent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.agents[item.ID]; !ok {
+		return ErrNotFound
+	}
+	m.agents[item.ID] = item
+	return nil
+}
+
+func (m *Memory) CreateMachine(_ context.Context, item machine.Machine) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.machines[item.ID] = item
+	return nil
+}
+
+func (m *Memory) GetMachine(_ context.Context, id string) (machine.Machine, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	item, ok := m.machines[id]
+	if !ok {
+		return machine.Machine{}, ErrNotFound
+	}
+	return item, nil
+}
+
+func (m *Memory) UpdateMachine(_ context.Context, item machine.Machine) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.machines[item.ID]; !ok {
+		return ErrNotFound
+	}
+	m.machines[item.ID] = item
+	return nil
+}
+
+func (m *Memory) ListMachines(_ context.Context, siteID string) ([]machine.Machine, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := []machine.Machine{}
+	for _, item := range m.machines {
+		if siteID == "" || item.SiteID == siteID {
+			items = append(items, item)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Hostname < items[j].Hostname })
+	return items, nil
+}
+
+func (m *Memory) CreateWorkflow(_ context.Context, item workflow.Run) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.workflows[item.ID] = item
+	return nil
+}
+
+func (m *Memory) GetWorkflow(_ context.Context, id string) (workflow.Run, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	item, ok := m.workflows[id]
+	if !ok {
+		return workflow.Run{}, ErrNotFound
+	}
+	return item, nil
+}
+
+func (m *Memory) UpdateWorkflow(_ context.Context, item workflow.Run) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.workflows[item.ID]; !ok {
+		return ErrNotFound
+	}
+	m.workflows[item.ID] = item
+	return nil
+}
+
+func (m *Memory) ListWorkflows(_ context.Context, machineID string) ([]workflow.Run, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := []workflow.Run{}
+	for _, item := range m.workflows {
+		if machineID == "" || item.MachineID == machineID {
+			items = append(items, item)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.Before(items[j].CreatedAt) })
+	return items, nil
+}
+
+func (m *Memory) AddWorkflowEvent(_ context.Context, item workflow.Event) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.workflowEvt = append(m.workflowEvt, item)
+	return nil
+}
+
+func (m *Memory) CreateAuditEvent(_ context.Context, item audit.Event) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.audits = append(m.audits, item)
+	return nil
+}
+
+func (m *Memory) ListAuditEvents(_ context.Context) ([]audit.Event, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := append([]audit.Event(nil), m.audits...)
+	sort.Slice(items, func(i, j int) bool { return items[i].Timestamp.Before(items[j].Timestamp) })
+	return items, nil
+}
+
+func (m *Memory) AddOutbox(_ context.Context, item OutboxMessage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.outbox = append(m.outbox, item)
+	return nil
+}
+
+func (m *Memory) PendingOutbox(_ context.Context) ([]OutboxMessage, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := []OutboxMessage{}
+	for _, item := range m.outbox {
+		if item.PublishedAt == nil {
+			items = append(items, item)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.Before(items[j].CreatedAt) })
+	return items, nil
+}
+
+func (m *Memory) MarkOutboxPublished(_ context.Context, id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for idx := range m.outbox {
+		if m.outbox[idx].ID == id {
+			m.outbox[idx].PublishedAt = &at
+			return nil
+		}
+	}
+	return ErrNotFound
+}

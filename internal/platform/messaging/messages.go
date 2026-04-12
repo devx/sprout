@@ -1,0 +1,41 @@
+package messaging
+
+import (
+	"time"
+
+	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
+)
+
+type Assignment struct {
+	WorkflowID  string            `json:"workflowId"`
+	MachineID   string            `json:"machineId"`
+	SiteID      string            `json:"siteId"`
+	Type        workflow.Type     `json:"type"`
+	RequestedBy string            `json:"requestedBy"`
+	Machine     machine.Machine   `json:"machine"`
+	Input       map[string]string `json:"input"`
+}
+
+type Heartbeat struct {
+	AgentID   string    `json:"agentId"`
+	SiteID    string    `json:"siteId"`
+	SiteSlug  string    `json:"siteSlug"`
+	AgentName string    `json:"agentName"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+type WorkflowStatus struct {
+	WorkflowID     string              `json:"workflowId"`
+	MachineID      string              `json:"machineId"`
+	SiteID         string              `json:"siteId"`
+	AgentID        string              `json:"agentId"`
+	Type           workflow.Type       `json:"type"`
+	Status         workflow.Status     `json:"status"`
+	ResultSummary  string              `json:"resultSummary,omitempty"`
+	LifecycleState machine.State       `json:"lifecycleState,omitempty"`
+	PowerState     machine.PowerState  `json:"powerState,omitempty"`
+	Interfaces     []machine.Interface `json:"interfaces,omitempty"`
+	Disks          []machine.Disk      `json:"disks,omitempty"`
+	Error          string              `json:"error,omitempty"`
+}

@@ -1,0 +1,19 @@
+min_version = "2024.1.0"
+
+[tools]
+go = "1.24"
+node = "22"
+python = "3.12"
+jq = "1.7"
+yq = "4.44.3"
+
+[env]
+_.file = ".env"
+
+[tasks.docs-tree]
+description = "List the primary documentation and contract files"
+run = "rg --files README.md SECURITY.md CONTRIBUTING.md CHANGELOG.md ROADMAP.md docs api"
+
+[tasks.openapi-validate]
+description = "Validate OpenAPI YAML syntax"
+run = "yq e '.' api/openapi.yaml >/dev/null && echo 'api/openapi.yaml: OK'"

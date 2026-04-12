@@ -1,0 +1,246 @@
+package siteagent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
+	"github.com/opencenter/openCenter-sprout/internal/modules/netboot"
+	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
+)
+
+type bus interface {
+	Publish(ctx context.Context, subject string, payload []byte) error
+	Subscribe(subject string, handler messaging.Handler) error
+}
+
+type PowerCycler interface {
+	PowerCycle(ctx context.Context, endpoint machine.BMC) error
+}
+
+type AgentConfig struct {
+	AgentID      string
+	AgentName    string
+	SiteID       string
+	SiteSlug     string
+	Subject      string
+	HTTPAddr     string
+	Registration string
+}
+
+type Handlers struct {
+	PowerCycler PowerCycler
+	NetbootURL  string
+	MetadataURL string
+	HTTPClient  *http.Client
+}
+
+type Agent struct {
+	cfg      AgentConfig
+	bus      bus
+	netboot  netboot.Service
+	handlers Handlers
+	mu       sync.RWMutex
+	cache    map[string]messaging.Assignment
+}
+
+func New(cfg AgentConfig, bus bus, handlers Handlers) *Agent {
+	return &Agent{
+		cfg: cfg,
+		bus: bus,
+		netboot: netboot.NewService(netboot.Config{
+			BootBaseURL:     handlers.NetbootURL,
+			MetadataBaseURL: handlers.MetadataURL,
+		}),
+		handlers: handlers,
+		cache:    map[string]messaging.Assignment{},
+	}
+}
+
+func (a *Agent) Start(ctx context.Context) error {
+	return a.bus.Subscribe(a.cfg.Subject, func(ctx context.Context, payload []byte) error {
+		var assignment messaging.Assignment
+		if err := json.Unmarshal(payload, &assignment); err != nil {
+			return err
+		}
+		return a.handleAssignment(ctx, assignment)
+	})
+}
+
+func (a *Agent) handleAssignment(ctx context.Context, assignment messaging.Assignment) error {
+	a.mu.Lock()
+	a.cache[assignment.MachineID] = assignment
+	a.mu.Unlock()
+
+	if err := a.publishStatus(ctx, messaging.WorkflowStatus{
+		WorkflowID: assignment.WorkflowID,
+		MachineID:  assignment.MachineID,
+		SiteID:     assignment.SiteID,
+		AgentID:    a.cfg.AgentID,
+		Type:       assignment.Type,
+		Status:     workflow.StatusRunning,
+	}); err != nil {
+		return err
+	}
+
+	switch assignment.Type {
+	case workflow.TypeCommission:
+		return a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:     assignment.WorkflowID,
+			MachineID:      assignment.MachineID,
+			SiteID:         assignment.SiteID,
+			AgentID:        a.cfg.AgentID,
+			Type:           assignment.Type,
+			Status:         workflow.StatusSucceeded,
+			ResultSummary:  "commissioning completed",
+			LifecycleState: machine.StateReady,
+			Interfaces: []machine.Interface{{
+				ID:          "iface-1",
+				Name:        "eth0",
+				MACAddress:  "52:54:00:12:34:56",
+				PXEEnabled:  true,
+				NetworkName: "provisioning",
+			}},
+			Disks: []machine.Disk{{
+				ID:            "disk-1",
+				Name:          "nvme0n1",
+				SizeBytes:     512 * 1024 * 1024 * 1024,
+				Model:         "Generic NVMe",
+				SerialNumber:  "disk-serial-1",
+				BootCandidate: true,
+			}},
+		})
+	case workflow.TypeProvision:
+		if _, err := a.netboot.RenderIPXE(assignment.Machine, assignment.Input["imageRef"]); err != nil {
+			return a.fail(ctx, assignment, err)
+		}
+		if _, err := a.netboot.RenderAutoinstall(assignment.Machine, assignment.Input["imageRef"]); err != nil {
+			return a.fail(ctx, assignment, err)
+		}
+		return a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:     assignment.WorkflowID,
+			MachineID:      assignment.MachineID,
+			SiteID:         assignment.SiteID,
+			AgentID:        a.cfg.AgentID,
+			Type:           assignment.Type,
+			Status:         workflow.StatusSucceeded,
+			ResultSummary:  "provisioning completed",
+			LifecycleState: machine.StateProvisioned,
+			PowerState:     machine.PowerStateOn,
+		})
+	case workflow.TypePowerCycle:
+		if assignment.Machine.BMC == nil {
+			return a.fail(ctx, assignment, fmt.Errorf("machine has no bmc endpoint"))
+		}
+		if err := a.handlers.PowerCycler.PowerCycle(ctx, *assignment.Machine.BMC); err != nil {
+			return a.fail(ctx, assignment, err)
+		}
+		return a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:    assignment.WorkflowID,
+			MachineID:     assignment.MachineID,
+			SiteID:        assignment.SiteID,
+			AgentID:       a.cfg.AgentID,
+			Type:          assignment.Type,
+			Status:        workflow.StatusSucceeded,
+			ResultSummary: "power cycle completed",
+			PowerState:    machine.PowerStateOn,
+		})
+	case workflow.TypeRelease:
+		return a.publishStatus(ctx, messaging.WorkflowStatus{
+			WorkflowID:     assignment.WorkflowID,
+			MachineID:      assignment.MachineID,
+			SiteID:         assignment.SiteID,
+			AgentID:        a.cfg.AgentID,
+			Type:           assignment.Type,
+			Status:         workflow.StatusSucceeded,
+			ResultSummary:  "release completed",
+			LifecycleState: machine.StateReady,
+		})
+	default:
+		return a.fail(ctx, assignment, fmt.Errorf("unsupported assignment type %s", assignment.Type))
+	}
+}
+
+func (a *Agent) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	mux.HandleFunc("GET /machines/{machineID}/ipxe", func(w http.ResponseWriter, r *http.Request) {
+		assignment, ok := a.assignment(r.PathValue("machineID"))
+		if !ok {
+			http.Error(w, "machine not cached", http.StatusNotFound)
+			return
+		}
+		script, err := a.netboot.RenderIPXE(assignment.Machine, assignment.Input["imageRef"])
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(script))
+	})
+	mux.HandleFunc("GET /machines/{machineID}/autoinstall", func(w http.ResponseWriter, r *http.Request) {
+		assignment, ok := a.assignment(r.PathValue("machineID"))
+		if !ok {
+			http.Error(w, "machine not cached", http.StatusNotFound)
+			return
+		}
+		document, err := a.netboot.RenderAutoinstall(assignment.Machine, assignment.Input["imageRef"])
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/yaml")
+		_, _ = w.Write([]byte(document))
+	})
+	return mux
+}
+
+func (a *Agent) PublishHeartbeat(ctx context.Context) error {
+	payload, err := json.Marshal(messaging.Heartbeat{
+		AgentID:   a.cfg.AgentID,
+		SiteID:    a.cfg.SiteID,
+		SiteSlug:  a.cfg.SiteSlug,
+		AgentName: a.cfg.AgentName,
+		Timestamp: time.Now().UTC(),
+	})
+	if err != nil {
+		return err
+	}
+	return a.bus.Publish(ctx, messaging.SiteHeartbeatSubject(a.cfg.SiteSlug), payload)
+}
+
+func (a *Agent) publishStatus(ctx context.Context, status messaging.WorkflowStatus) error {
+	payload, err := json.Marshal(status)
+	if err != nil {
+		return err
+	}
+	return a.bus.Publish(ctx, messaging.WorkflowStatusSubject(), payload)
+}
+
+func (a *Agent) fail(ctx context.Context, assignment messaging.Assignment, err error) error {
+	return a.publishStatus(ctx, messaging.WorkflowStatus{
+		WorkflowID:    assignment.WorkflowID,
+		MachineID:     assignment.MachineID,
+		SiteID:        assignment.SiteID,
+		AgentID:       a.cfg.AgentID,
+		Type:          assignment.Type,
+		Status:        workflow.StatusFailed,
+		ResultSummary: err.Error(),
+		Error:         err.Error(),
+	})
+}
+
+func (a *Agent) assignment(machineID string) (messaging.Assignment, bool) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	item, ok := a.cache[machineID]
+	return item, ok
+}

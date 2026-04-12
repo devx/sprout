@@ -1,0 +1,5 @@
+.DS_Store
+.env
+sprout-api
+sprout-cli
+sprout-site-agent

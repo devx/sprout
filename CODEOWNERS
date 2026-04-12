@@ -1,0 +1,6 @@
+# Replace these placeholder owners with the correct GitHub users or teams
+# before enabling required review rules in a hosted repository.
+
+* @openCenter-cloud/sprout-maintainers
+/api/ @openCenter-cloud/sprout-maintainers
+/docs/ @openCenter-cloud/sprout-maintainers

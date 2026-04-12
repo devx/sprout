@@ -1,0 +1,762 @@
+openapi: 3.1.0
+info:
+  title: Sprout Control Plane API
+  version: 0.1.0
+  summary: API-first contract for the Sprout bare-metal lifecycle control plane
+  description: >
+    This document defines the initial public HTTP surface for Sprout. It is a
+    baseline contract intended to anchor product, architecture, and early
+    implementation work.
+servers:
+  - url: https://api.sprout.example.com
+    description: Example production endpoint
+  - url: http://localhost:8080
+    description: Local development endpoint
+tags:
+  - name: Health
+  - name: Sites
+  - name: Machines
+  - name: Workflows
+  - name: Agents
+  - name: Audit
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      summary: Check API health
+      operationId: getHealth
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+  /v1/sites:
+    get:
+      tags: [Sites]
+      summary: List sites
+      operationId: listSites
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Sites retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Site'
+                required: [items]
+    post:
+      tags: [Sites]
+      summary: Create a site
+      operationId: createSite
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSiteRequest'
+      responses:
+        '201':
+          description: Site created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Site'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/sites/{siteId}:
+    get:
+      tags: [Sites]
+      summary: Get a site
+      operationId: getSite
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/SiteId'
+      responses:
+        '200':
+          description: Site retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Site'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/machines:
+    get:
+      tags: [Machines]
+      summary: List machines
+      operationId: listMachines
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: siteId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Machines retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Machine'
+                required: [items]
+    post:
+      tags: [Machines]
+      summary: Create or import a machine
+      operationId: createMachine
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMachineRequest'
+      responses:
+        '201':
+          description: Machine created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Machine'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/machines/{machineId}:
+    get:
+      tags: [Machines]
+      summary: Get a machine
+      operationId: getMachine
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MachineId'
+      responses:
+        '200':
+          description: Machine retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Machine'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Machines]
+      summary: Update mutable machine fields
+      operationId: updateMachine
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MachineId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMachineRequest'
+      responses:
+        '200':
+          description: Machine updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Machine'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/machines/{machineId}/actions/commission:
+    post:
+      tags: [Machines]
+      summary: Start a commissioning workflow for a machine
+      operationId: commissionMachine
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MachineId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActionRequest'
+      responses:
+        '202':
+          description: Workflow accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRun'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/machines/{machineId}/actions/provision:
+    post:
+      tags: [Machines]
+      summary: Start a provisioning workflow for a machine
+      operationId: provisionMachine
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MachineId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProvisionMachineRequest'
+      responses:
+        '202':
+          description: Workflow accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRun'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/machines/{machineId}/actions/power-cycle:
+    post:
+      tags: [Machines]
+      summary: Request a power-cycle workflow
+      operationId: powerCycleMachine
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MachineId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActionRequest'
+      responses:
+        '202':
+          description: Workflow accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRun'
+  /v1/machines/{machineId}/actions/release:
+    post:
+      tags: [Machines]
+      summary: Release a machine back to available inventory
+      operationId: releaseMachine
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MachineId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActionRequest'
+      responses:
+        '202':
+          description: Workflow accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRun'
+  /v1/workflows:
+    get:
+      tags: [Workflows]
+      summary: List workflow runs
+      operationId: listWorkflows
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: machineId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Workflow runs retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WorkflowRun'
+                required: [items]
+  /v1/workflows/{workflowId}:
+    get:
+      tags: [Workflows]
+      summary: Get a workflow run
+      operationId: getWorkflow
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkflowId'
+      responses:
+        '200':
+          description: Workflow run retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRun'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/agents/registrations:
+    post:
+      tags: [Agents]
+      summary: Register a site agent
+      operationId: registerAgent
+      parameters:
+        - name: X-Sprout-Registration-Token
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterAgentRequest'
+      responses:
+        '201':
+          description: Agent registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/agents:
+    get:
+      tags: [Agents]
+      summary: List registered agents
+      operationId: listAgents
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: siteId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Agents retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Agent'
+                required: [items]
+  /v1/agents/{agentId}:
+    get:
+      tags: [Agents]
+      summary: Get one registered agent
+      operationId: getAgent
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+      responses:
+        '200':
+          description: Agent retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/audit-events:
+    get:
+      tags: [Audit]
+      summary: List audit events
+      operationId: listAuditEvents
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Audit events retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditEvent'
+                required: [items]
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    SiteId:
+      name: siteId
+      in: path
+      required: true
+      schema:
+        type: string
+    MachineId:
+      name: machineId
+      in: path
+      required: true
+      schema:
+        type: string
+    WorkflowId:
+      name: workflowId
+      in: path
+      required: true
+      schema:
+        type: string
+    AgentId:
+      name: agentId
+      in: path
+      required: true
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Request conflicts with current resource state
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    HealthStatus:
+      type: object
+      properties:
+        status:
+          type: string
+          const: ok
+        version:
+          type: string
+      required: [status, version]
+    Site:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        slug:
+          type: string
+        status:
+          type: string
+          enum: [pending, active, degraded, disabled]
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        agentCount:
+          type: integer
+          minimum: 0
+      required: [id, name, slug, status, labels, agentCount]
+    CreateSiteRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        slug:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+      required: [name, slug]
+    Machine:
+      type: object
+      properties:
+        id:
+          type: string
+        siteId:
+          type: string
+        hostname:
+          type: string
+        serialNumber:
+          type: string
+        assetTag:
+          type: string
+        architecture:
+          type: string
+        lifecycleState:
+          type: string
+          enum:
+            - discovered
+            - enlisted
+            - commissioning
+            - ready
+            - provisioning
+            - provisioned
+            - maintenance
+            - releasing
+            - failed
+            - retired
+        powerState:
+          type: string
+          enum: [unknown, on, off, cycling]
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        interfaces:
+          type: array
+          items:
+            $ref: '#/components/schemas/Interface'
+        disks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Disk'
+        bmc:
+          $ref: '#/components/schemas/BMCEndpoint'
+      required:
+        - id
+        - siteId
+        - architecture
+        - lifecycleState
+        - powerState
+        - labels
+    CreateMachineRequest:
+      type: object
+      properties:
+        siteId:
+          type: string
+        hostname:
+          type: string
+        serialNumber:
+          type: string
+        assetTag:
+          type: string
+        architecture:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        bmc:
+          $ref: '#/components/schemas/BMCEndpoint'
+      required: [siteId, architecture]
+    UpdateMachineRequest:
+      type: object
+      properties:
+        hostname:
+          type: string
+        assetTag:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        bmc:
+          $ref: '#/components/schemas/BMCEndpoint'
+    ActionRequest:
+      type: object
+      properties:
+        requestedBy:
+          type: string
+        reason:
+          type: string
+    ProvisionMachineRequest:
+      type: object
+      properties:
+        imageRef:
+          type: string
+        profileRef:
+          type: string
+        requestedBy:
+          type: string
+        reason:
+          type: string
+      required: [imageRef, profileRef]
+    WorkflowRun:
+      type: object
+      properties:
+        id:
+          type: string
+        machineId:
+          type: string
+        siteId:
+          type: string
+        type:
+          type: string
+          enum: [commission, provision, power-cycle, release, day2]
+        status:
+          type: string
+          enum: [pending, running, succeeded, failed, cancelled]
+        requestedBy:
+          type: string
+        assignedAgentId:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+        resultSummary:
+          type: string
+      required:
+        - id
+        - machineId
+        - siteId
+        - type
+        - status
+        - requestedBy
+    RegisterAgentRequest:
+      type: object
+      properties:
+        siteId:
+          type: string
+        agentName:
+          type: string
+        version:
+          type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+      required: [siteId, agentName, version]
+    Agent:
+      type: object
+      properties:
+        id:
+          type: string
+        siteId:
+          type: string
+        siteSlug:
+          type: string
+        agentName:
+          type: string
+        version:
+          type: string
+        subject:
+          type: string
+        status:
+          type: string
+          enum: [registered, active]
+        capabilities:
+          type: array
+          items:
+            type: string
+        lastHeartbeatAt:
+          type: string
+          format: date-time
+      required: [id, siteId, siteSlug, agentName, version, subject, status, capabilities]
+    Interface:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        macAddress:
+          type: string
+        ipAddress:
+          type: string
+        pxeEnabled:
+          type: boolean
+        networkName:
+          type: string
+      required: [id, name, macAddress, pxeEnabled]
+    Disk:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        model:
+          type: string
+        serialNumber:
+          type: string
+        bootCandidate:
+          type: boolean
+      required: [id, name, sizeBytes, bootCandidate]
+    BMCEndpoint:
+      type: object
+      properties:
+        address:
+          type: string
+        protocol:
+          type: string
+        credentialRef:
+          type: string
+        systemId:
+          type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+      required: [address, protocol, credentialRef]
+    AuditEvent:
+      type: object
+      properties:
+        id:
+          type: string
+        actorType:
+          type: string
+        actorId:
+          type: string
+        resourceType:
+          type: string
+        resourceId:
+          type: string
+        action:
+          type: string
+        outcome:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+      required: [id, actorType, actorId, resourceType, resourceId, action, outcome, timestamp]
+    Error:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+      required: [code, message]

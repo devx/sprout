@@ -1,0 +1,113 @@
+package siteagent
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"github.com/opencenter/openCenter-sprout/internal/app/controlplane"
+	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
+	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
+	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
+	"github.com/opencenter/openCenter-sprout/internal/platform/outbox"
+	"github.com/opencenter/openCenter-sprout/internal/platform/store"
+)
+
+func TestCommissionAssignmentUpdatesWorkflowAndMachineFacts(t *testing.T) {
+	ctx := context.Background()
+	repo := store.NewMemory()
+	bus := messaging.NewInMemoryBus()
+	svc := controlplane.NewService(repo, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, controlplane.Actor{Subject: "admin-1", Role: auth.RoleAdmin}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	agentRecord, err := svc.RegisterAgent(ctx, "sprout-registration-token", controlplane.RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"commission", "provision", "power-cycle"},
+	}, "sprout-registration-token")
+	if err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	host, err := svc.CreateMachine(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateDiscovered,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	if err := svc.Subscribe(bus); err != nil {
+		t.Fatalf("subscribe control plane: %v", err)
+	}
+	agent := New(AgentConfig{
+		AgentID:      agentRecord.ID,
+		AgentName:    agentRecord.AgentName,
+		SiteID:       agentRecord.SiteID,
+		SiteSlug:     siteRecord.Slug,
+		Subject:      agentRecord.Subject,
+		HTTPAddr:     ":0",
+		Registration: "sprout-registration-token",
+	}, bus, Handlers{
+		PowerCycler: stubPowerCycler{},
+		NetbootURL:  "http://boot.site.example.com",
+		MetadataURL: "http://metadata.site.example.com",
+		HTTPClient:  http.DefaultClient,
+	})
+	if err := agent.Start(ctx); err != nil {
+		t.Fatalf("start agent: %v", err)
+	}
+
+	run, err := svc.StartWorkflow(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.StartWorkflowInput{
+		MachineID: host.ID,
+		Type:      workflow.TypeCommission,
+		Reason:    "commission",
+	})
+	if err != nil {
+		t.Fatalf("start workflow: %v", err)
+	}
+
+	dispatcher := outbox.NewDispatcher(repo, bus)
+	if err := dispatcher.FlushOnce(ctx); err != nil {
+		t.Fatalf("flush outbox: %v", err)
+	}
+
+	updatedWorkflow, err := svc.GetWorkflow(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("get workflow: %v", err)
+	}
+	if updatedWorkflow.Status != workflow.StatusSucceeded {
+		t.Fatalf("expected workflow succeeded, got %q", updatedWorkflow.Status)
+	}
+
+	updatedMachine, err := repo.GetMachine(ctx, host.ID)
+	if err != nil {
+		t.Fatalf("get machine: %v", err)
+	}
+	if updatedMachine.LifecycleState != machine.StateReady {
+		t.Fatalf("expected machine ready, got %q", updatedMachine.LifecycleState)
+	}
+	if len(updatedMachine.Interfaces) == 0 || len(updatedMachine.Disks) == 0 {
+		t.Fatalf("expected machine facts to be populated")
+	}
+}
+
+type stubPowerCycler struct{}
+
+func (stubPowerCycler) PowerCycle(context.Context, machine.BMC) error {
+	return nil
+}
