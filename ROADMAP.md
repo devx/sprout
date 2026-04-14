@@ -29,6 +29,12 @@ Sprout is in the foundation stage. The immediate goal is to turn the documented 
 - site-agent driven provisioning
 - artifact retrieval and caching
 - successful install reporting back into inventory
+- builtin IPAM and network model providers (PostgreSQL-backed)
+- builtin DHCP provider in the site agent for provisioning networks
+- builtin DNS provider for provisioning-domain records
+- builtin hardware testing provider for commissioning validation
+- builtin machine allocation provider for constraint-based selection
+- provider interface definitions and runtime configuration switching
 
 ### Milestone 3: Controlled Day 2 Operations
 
@@ -51,8 +57,10 @@ These areas are intentionally not part of the near-term roadmap:
 - building a full content or patch-management suite
 - turning Sprout into an OpenStack distribution
 - broad vendor-specific BMC feature parity in the first release
-- fabric orchestration and full DCIM/IPAM replacement
+- estate-wide DHCP, DNS, or IPAM authority (builtin providers are scoped to provisioning concerns)
+- switch and network fabric orchestration
 - a web UI before the API and CLI are stable
+- mature external provider implementations for NetBox, Nautobot, Kea, PowerDNS (post-MVP)
 
 ## Success Criteria for the First Public Release
 
@@ -62,6 +70,7 @@ These areas are intentionally not part of the near-term roadmap:
 - auditable operator actions
 - a bounded and safe Day 2 surface
 - a local development story that does not require Kubernetes
+- all six infrastructure providers working in builtin mode without external dependencies
 
 ## Planning References
 

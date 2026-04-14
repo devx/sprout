@@ -19,6 +19,11 @@
 - The platform must support commissioning and provisioning workflows.
 - The platform must support a boot and metadata path suitable for Day 0 and Day 1 operations.
 - The platform must track provisioning workflow state and outcomes.
+- The platform must allocate and manage IP addresses for provisioning networks, either through a builtin IPAM provider or by delegating to an external system.
+- The platform must manage DHCP leases for provisioning interfaces, either through a builtin DHCP provider in the site agent or by delegating to an external DHCP management API.
+- The platform must manage provisioning-domain DNS records, either through a builtin DNS provider or by delegating to an external DNS API.
+- The platform must support hardware validation during commissioning through a builtin test runner or an external test framework.
+- The platform must support constraint-based machine allocation (architecture, labels, hardware minimums) through a builtin matcher or an external scheduler.
 
 ### Day 2 Operations
 
@@ -36,6 +41,7 @@
 - The platform must integrate with external secrets management instead of storing long-lived secrets directly in the core model.
 - The platform should support workload identity and mTLS for services and site agents.
 - The platform may publish selected metadata to external systems such as OpenMetadata, but those systems must remain optional.
+- Infrastructure capabilities (DHCP, IPAM, DNS, network model, hardware testing, machine allocation) must be expressed as provider interfaces with builtin and external implementations, switchable through runtime configuration.
 
 ## Non-Functional Requirements
 
@@ -46,7 +52,7 @@
 | Architecture | Core services should be modular, explicit, and replaceable at the edges. |
 | Reliability | Site disruption should not corrupt central state; control-plane unavailability should not force unsafe hardware behavior. |
 | Security | Identity, secrets boundaries, auditability, and transport protection must be designed in from the start. |
-| Extensibility | Hardware protocols and execution mechanisms must sit behind clean interfaces. |
+| Extensibility | Hardware protocols, execution mechanisms, and infrastructure services (DHCP, IPAM, DNS) must sit behind clean provider interfaces. |
 | Observability | Workflow state, audit events, and service health must be inspectable through logs, metrics, and API-visible status. |
 
 ## Technical Requirements
@@ -60,9 +66,11 @@
 
 - An operator can register a site.
 - An operator can create or import a machine record.
+- An operator can define a provisioning network and have IPs allocated automatically.
 - A workflow can move a machine through a basic lifecycle path.
 - A site agent can receive and report work.
 - The system records auditable workflow and action history.
+- All six infrastructure providers work in builtin mode without external dependencies.
 
 ## Constraints
 

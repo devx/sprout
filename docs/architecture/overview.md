@@ -27,6 +27,7 @@ Site-local services own:
 - preserve clean module boundaries around hardware-facing concerns
 - make multi-site support possible without turning every site into a separate product
 - support strong identity and transport security without overloading the domain model
+- provide builtin infrastructure providers (DHCP, IPAM, DNS, network model, hardware testing, machine allocation) that work out of the box, while allowing each to be replaced by an external system through runtime configuration
 
 ## High-Level Topology
 
@@ -37,9 +38,11 @@ flowchart LR
   api --> workflow["Workflow Orchestrator"]
   api --> audit["Audit Service"]
   api --> bus["NATS JetStream"]
+  api --> providers_cp["Providers: IPAM · Network Model · Allocation"]
   inventory --> db["PostgreSQL"]
   workflow --> db
   audit --> db
+  providers_cp --> db
 
   workflow --> siteController["Site Execution Topics"]
   siteController --> agent["Site Agent"]
@@ -47,6 +50,7 @@ flowchart LR
   agent --> metadata["Node Metadata Service"]
   agent --> bmc["BMC Driver"]
   agent --> runner["Task Runner"]
+  agent --> providers_sa["Providers: DHCP · DNS · HW Test"]
   runner --> artifacts["Artifact Source / Cache"]
 ```
 
@@ -69,11 +73,28 @@ Each site can host one or more agents and the services needed for provisioning t
 
 ## Data and Messaging Model
 
-- PostgreSQL is the system of record for durable state.
+- PostgreSQL is the system of record for durable state, including builtin IPAM and network model data.
 - NATS JetStream is the asynchronous message bus for workflows and agent communication.
 - OpenAPI defines the public HTTP contract.
 
 This combination supports a clean split between durable intent and asynchronous work execution.
+
+## Pluggable Infrastructure Providers
+
+Six infrastructure capabilities are expressed as Go interfaces, each with a builtin and an external implementation. Runtime configuration determines which is active. The builtin is the default; configuring an external endpoint disables it.
+
+| Capability | Location | Builtin Behavior | External Delegates To |
+| --- | --- | --- | --- |
+| DHCP | site agent | Embedded DHCP server scoped to provisioning VLANs | External DHCP management API |
+| IPAM | control plane | PostgreSQL-backed subnet allocator | NetBox, Nautobot, phpIPAM |
+| DNS | site agent (builtin) or control plane (external) | Embedded DNS responder for provisioning domain | External DNS API |
+| Network model | control plane | DB-backed network, subnet, and VLAN definitions | External DCIM source of truth |
+| Hardware testing | site agent | Built-in test runner for CPU, memory, disk, NIC | External test framework |
+| Machine allocation | control plane | Tag and constraint matcher against inventory | External scheduler |
+
+This model keeps the core small while making Sprout viable for standalone deployments. Teams with existing infrastructure systems configure external providers and Sprout stays an orchestrator. Teams without them get a working provisioning stack out of the box.
+
+See [ADR-0006: Pluggable Infrastructure Providers](/docs/architecture/decisions/0006-pluggable-infrastructure-providers.md) for the full design rationale.
 
 ## Deployment Model
 

@@ -29,7 +29,7 @@ Every major operator workflow should be accessible through a documented public A
 
 ### 2. Small Core, Replaceable Edges
 
-Inventory, lifecycle, workflow, audit, and policy belong in the core. Netboot, BMC control, metadata serving, and Day 2 execution belong behind interfaces and site-local modules.
+Inventory, lifecycle, workflow, audit, and policy belong in the core. Netboot, BMC control, metadata serving, and Day 2 execution belong behind interfaces and site-local modules. Infrastructure services (DHCP, IPAM, DNS, network model, hardware testing, machine allocation) ship as builtin providers that work out of the box but can each be replaced by an external system through runtime configuration.
 
 ### 3. Site-Local Execution
 
@@ -50,7 +50,8 @@ Sprout is successful when a team can use it to:
 - manage a fleet of physical machines through an API-first workflow
 - delegate site execution safely through agents
 - provision and repurpose hardware with clear lifecycle visibility
-- integrate with existing identity, secret, and metadata systems
+- run a complete provisioning stack (DHCP, IPAM, DNS, boot) out of the box without external dependencies
+- integrate with existing identity, secret, network, and metadata systems when they exist
 - adopt the platform without inheriting an unrelated monolithic stack
 
 ## Product Positioning
@@ -79,5 +80,6 @@ Over time, Sprout should evolve into a trusted lifecycle platform with:
 - workload identity and strong internal trust boundaries
 - controlled Day 2 operations
 - integration hooks for metadata, secrets, and adjacent systems
+- mature external provider implementations for enterprise IPAM, DHCP, DNS, and DCIM systems
 
 The core discipline remains the same: do a few infrastructure lifecycle jobs well, and keep the rest modular.

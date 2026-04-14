@@ -5,11 +5,13 @@
 Risk:
 
 - Sprout expands from a lifecycle platform into a patch manager, CMDB, OpenStack distribution, or generalized automation framework.
+- Builtin infrastructure providers accumulate feature requests that push them beyond provisioning scope into estate-wide DHCP, DNS, or IPAM authority.
 
 Mitigation:
 
 - enforce explicit scope boundaries in product and architecture docs
 - require ADRs for new major subsystems
+- enforce the scoping constraints defined in ADR-0006: builtin providers serve provisioning concerns only
 
 ## 2. Hardware Integration Sprawl
 
@@ -91,3 +93,28 @@ Mitigation:
 - update docs and API contracts alongside implementation
 - distinguish current state from target design
 - prune promises that are no longer realistic
+
+## 9. Builtin Provider Misconfiguration
+
+Risk:
+
+- The builtin DHCP provider runs a network service inside the site agent process. Misconfiguration (wrong interface, overlapping ranges with existing DHCP servers) can disrupt provisioning networks or conflict with estate infrastructure.
+
+Mitigation:
+
+- validate builtin DHCP configuration at startup and refuse to serve if invalid
+- scope builtin DHCP to provisioning interfaces only
+- log provider selection and configuration at startup for operator visibility
+- document the distinction between provisioning-scoped builtins and estate-wide infrastructure
+
+## 10. External Provider API Instability
+
+Risk:
+
+- External provider implementations depend on third-party API stability (NetBox, Nautobot, Kea, PowerDNS). Breaking changes in those APIs can silently break provisioning workflows.
+
+Mitigation:
+
+- each external provider client should handle version differences gracefully
+- external provider health is reported through the `/healthz` endpoint
+- external provider failures should produce clear, actionable error messages in workflow events

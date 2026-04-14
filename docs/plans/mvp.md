@@ -14,6 +14,7 @@ Deliver a usable first vertical slice of Sprout that proves the control-plane, s
 - one functioning site-agent path
 - one functioning provisioning path
 - CLI-first operator workflows
+- builtin infrastructure providers (IPAM, network model, DHCP, DNS, hardware testing, machine allocation) working in default mode
 
 ## MVP Does Not Include
 
@@ -22,6 +23,7 @@ Deliver a usable first vertical slice of Sprout that proves the control-plane, s
 - a built-in secrets platform
 - a full repository or patch-management suite
 - expansive Day 2 automation
+- mature external provider implementations (external provider stubs exist but full NetBox/Nautobot/Kea/PowerDNS clients are post-MVP)
 
 ## MVP Workstreams
 
@@ -40,6 +42,7 @@ Deliver a usable first vertical slice of Sprout that proves the control-plane, s
 - lifecycle state model
 - workflow model
 - audit model
+- network and IP allocation models (for builtin providers)
 
 ### 3. Control Plane
 
@@ -61,13 +64,20 @@ Deliver a usable first vertical slice of Sprout that proves the control-plane, s
 - metadata delivery
 - artifact retrieval
 - install completion reporting
+- IP allocation through IPAM provider
+- DHCP lease management through DHCP provider
+- provisioning DNS records through DNS provider
+- hardware validation through hardware testing provider
 
 ## MVP Exit Criteria
 
 - an operator can register a site and see agent status
+- an operator can create a provisioning network and have IPs allocated
 - an operator can create or import a machine
 - an operator can trigger commissioning or provisioning through the API
 - the site agent can execute and report the workflow
+- builtin DHCP serves PXE options for provisioning interfaces
+- hardware testing runs during commissioning (or is explicitly disabled)
 - audit records show who requested the action and what happened
 
 ## MVP Success Measures

@@ -52,6 +52,23 @@ Key outputs:
 - artifact path
 - installed-state reporting
 
+## Phase 3.5: Pluggable Infrastructure Providers
+
+Objective:
+
+- make Sprout self-contained for standalone deployments while allowing enterprise integration
+
+Key outputs:
+
+- provider interface definitions for DHCP, IPAM, DNS, network model, hardware testing, and machine allocation
+- builtin IPAM and network model providers backed by PostgreSQL
+- builtin DHCP provider embedded in the site agent
+- builtin DNS provider for provisioning-domain records
+- builtin hardware testing provider for commissioning validation
+- builtin machine allocation provider for constraint-based selection
+- runtime configuration to switch each provider between builtin and external
+- external provider REST client stubs
+
 ## Phase 4: BMC and Imaging
 
 Objective:
@@ -112,6 +129,7 @@ Objective:
 
 Key outputs:
 
+- mature external provider implementations for NetBox, Nautobot, Kea, PowerDNS, and other enterprise systems
 - integration adapters
 - migration guidance
 - installer improvements

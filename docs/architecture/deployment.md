@@ -7,8 +7,11 @@ The first usable deployment should work without Kubernetes. A local or small-sca
 - the API service
 - PostgreSQL
 - NATS
-- a site agent
+- a site agent with builtin DHCP and DNS providers
+- builtin IPAM and network model backed by PostgreSQL
 - optional boot and metadata services for provisioning tests
+
+All six infrastructure providers (DHCP, IPAM, DNS, network model, hardware testing, machine allocation) default to builtin mode. No external infrastructure systems are required for a working provisioning stack.
 
 This keeps the first implementation accessible for development, CI, and small lab environments.
 
@@ -47,6 +50,7 @@ A site can range from simple to advanced:
 - local artifact cache
 - isolated provisioning network services
 - explicit degraded-mode behavior if the control plane is unreachable
+- external infrastructure providers (IPAM, DHCP, DNS) configured to delegate to enterprise systems
 
 ## Kubernetes Position
 
