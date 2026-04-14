@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -175,5 +176,140 @@ func TestIntegrationJobsRunCommandRequestsEndpoint(t *testing.T) {
 
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("execute integration-jobs run command: %v", err)
+	}
+}
+
+func TestNetworksCreateCommandRequestsEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/networks" {
+			t.Fatalf("expected /v1/networks, got %s", r.URL.Path)
+		}
+		if r.Method != http.MethodPost {
+			t.Fatalf("expected POST, got %s", r.Method)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if payload["siteId"] != "site-1" || payload["name"] != "provisioning" || payload["cidr"] != "192.0.2.0/24" {
+			t.Fatalf("unexpected request payload %#v", payload)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"network-1","siteId":"site-1","name":"provisioning"}`))
+	}))
+	defer server.Close()
+
+	cmd := NewRootCommand(Config{
+		BaseURL: server.URL,
+		Token:   "token-1",
+	})
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stdout)
+	cmd.SetArgs([]string{"networks", "create", "--site-id", "site-1", "--name", "provisioning", "--cidr", "192.0.2.0/24", "--gateway", "192.0.2.1", "--dns", "1.1.1.1,8.8.8.8", "--range-start", "192.0.2.10", "--range-end", "192.0.2.50", "--vlan-id", "120"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute networks create command: %v", err)
+	}
+}
+
+func TestMachinesProvisionCommandIncludesNetworkID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/machines/machine-1/actions/provision" {
+			t.Fatalf("expected provision endpoint, got %s", r.URL.Path)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if payload["networkId"] != "network-1" {
+			t.Fatalf("expected networkId in payload, got %#v", payload)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"workflow-1","type":"provision","status":"pending"}`))
+	}))
+	defer server.Close()
+
+	cmd := NewRootCommand(Config{
+		BaseURL: server.URL,
+		Token:   "token-1",
+	})
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stdout)
+	cmd.SetArgs([]string{"machines", "provision", "machine-1", "--image-ref", "ubuntu-24.04", "--profile-ref", "default", "--network-id", "network-1"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute machines provision command: %v", err)
+	}
+}
+
+func TestMachinesCreateCommandIncludesInterfaces(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/machines" {
+			t.Fatalf("expected /v1/machines, got %s", r.URL.Path)
+		}
+		var payload struct {
+			SiteID     string `json:"siteId"`
+			Interfaces []struct {
+				ID         string `json:"id"`
+				Name       string `json:"name"`
+				MACAddress string `json:"macAddress"`
+				PXEEnabled bool   `json:"pxeEnabled"`
+			} `json:"interfaces"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if payload.SiteID != "site-1" || len(payload.Interfaces) != 1 || !payload.Interfaces[0].PXEEnabled {
+			t.Fatalf("unexpected request payload %#v", payload)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"machine-1","siteId":"site-1","architecture":"x86_64","lifecycleState":"discovered","powerState":"unknown","labels":{},"interfaces":[{"id":"iface-1","name":"eth0","macAddress":"52:54:00:12:34:56","pxeEnabled":true}]}`))
+	}))
+	defer server.Close()
+
+	cmd := NewRootCommand(Config{
+		BaseURL: server.URL,
+		Token:   "token-1",
+	})
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stdout)
+	cmd.SetArgs([]string{"machines", "create", "--site-id", "site-1", "--hostname", "node-01", "--architecture", "x86_64", "--interface", "id=iface-1,name=eth0,macAddress=52:54:00:12:34:56,pxeEnabled=true,networkName=provisioning"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute machines create command: %v", err)
+	}
+}
+
+func TestMachinesAllocateCommandRequestsEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/machine-allocations" {
+			t.Fatalf("expected /v1/machine-allocations, got %s", r.URL.Path)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if payload["siteId"] != "site-1" || payload["count"] != float64(2) {
+			t.Fatalf("unexpected request payload %#v", payload)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[{"machineId":"machine-1","hostname":"node-01"}]}`))
+	}))
+	defer server.Close()
+
+	cmd := NewRootCommand(Config{
+		BaseURL: server.URL,
+		Token:   "token-1",
+	})
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stdout)
+	cmd.SetArgs([]string{"machines", "allocate", "--site-id", "site-1", "--count", "2", "--label", "role=worker", "--architecture", "x86_64", "--min-memory-mib", "16384"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute machines allocate command: %v", err)
 	}
 }

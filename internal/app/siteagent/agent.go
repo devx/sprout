@@ -9,11 +9,16 @@ import (
 	"sync"
 	"time"
 
+	corehwtest "github.com/opencenter/openCenter-sprout/internal/core/hwtest"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
 	"github.com/opencenter/openCenter-sprout/internal/core/syncjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/modules/netboot"
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
+	dhcpprovider "github.com/opencenter/openCenter-sprout/internal/providers/dhcp"
+	dnsprovider "github.com/opencenter/openCenter-sprout/internal/providers/dns"
+	providerhealth "github.com/opencenter/openCenter-sprout/internal/providers/health"
+	hwtestprovider "github.com/opencenter/openCenter-sprout/internal/providers/hwtest"
 )
 
 type bus interface {
@@ -48,24 +53,33 @@ type AgentConfig struct {
 }
 
 type Handlers struct {
-	PowerCycler PowerCycler
-	BMCExecutor BMCExecutor
-	TaskRunner  TaskRunner
-	NetbootURL  string
-	MetadataURL string
-	HTTPClient  *http.Client
+	PowerCycler    PowerCycler
+	BMCExecutor    BMCExecutor
+	TaskRunner     TaskRunner
+	DHCP           dhcpprovider.Provider
+	DNS            dnsprovider.Provider
+	HWTest         hwtestprovider.Provider
+	ProviderHealth []providerhealth.Report
+	NetbootURL     string
+	MetadataURL    string
+	HTTPClient     *http.Client
 }
 
 type Agent struct {
-	cfg      AgentConfig
-	bus      bus
-	netboot  netboot.Service
-	handlers Handlers
-	mu       sync.RWMutex
-	cache    map[string]messaging.Assignment
+	cfg            AgentConfig
+	bus            bus
+	netboot        netboot.Service
+	handlers       Handlers
+	providerHealth []providerhealth.Report
+	mu             sync.RWMutex
+	cache          map[string]messaging.Assignment
 }
 
 func New(cfg AgentConfig, bus bus, handlers Handlers) *Agent {
+	reports := handlers.ProviderHealth
+	if len(reports) == 0 {
+		reports = collectProviderHealth(handlers)
+	}
 	return &Agent{
 		cfg: cfg,
 		bus: bus,
@@ -73,8 +87,9 @@ func New(cfg AgentConfig, bus bus, handlers Handlers) *Agent {
 			BootBaseURL:     handlers.NetbootURL,
 			MetadataBaseURL: handlers.MetadataURL,
 		}),
-		handlers: handlers,
-		cache:    map[string]messaging.Assignment{},
+		handlers:       handlers,
+		providerHealth: reports,
+		cache:          map[string]messaging.Assignment{},
 	}
 }
 
@@ -115,32 +130,78 @@ func (a *Agent) handleAssignment(ctx context.Context, assignment messaging.Assig
 
 	switch assignment.Type {
 	case workflow.TypeCommission:
+		if a.handlers.HWTest == nil {
+			return a.fail(ctx, assignment, fmt.Errorf("agent has no hardware test provider"))
+		}
+		results, err := a.handlers.HWTest.RunSuite(ctx, hwtestprovider.Request{Machine: assignment.Machine})
+		if err != nil {
+			return a.fail(ctx, assignment, err)
+		}
+		status := workflow.StatusSucceeded
+		lifecycle := machine.StateReady
+		if results.Status == corehwtest.StatusFailed {
+			status = workflow.StatusFailed
+			lifecycle = machine.StateFailed
+		}
 		return a.publishStatus(ctx, messaging.WorkflowStatus{
 			WorkflowID:     assignment.WorkflowID,
 			MachineID:      assignment.MachineID,
 			SiteID:         assignment.SiteID,
 			AgentID:        a.cfg.AgentID,
 			Type:           assignment.Type,
-			Status:         workflow.StatusSucceeded,
-			ResultSummary:  "commissioning completed",
-			LifecycleState: machine.StateReady,
-			Interfaces: []machine.Interface{{
-				ID:          "iface-1",
-				Name:        "eth0",
-				MACAddress:  "52:54:00:12:34:56",
-				PXEEnabled:  true,
-				NetworkName: "provisioning",
-			}},
-			Disks: []machine.Disk{{
-				ID:            "disk-1",
-				Name:          "nvme0n1",
-				SizeBytes:     512 * 1024 * 1024 * 1024,
-				Model:         "Generic NVMe",
-				SerialNumber:  "disk-serial-1",
-				BootCandidate: true,
-			}},
+			Status:         status,
+			ResultSummary:  results.Summary,
+			LifecycleState: lifecycle,
+			Interfaces:     append([]machine.Interface(nil), results.Interfaces...),
+			Disks:          append([]machine.Disk(nil), results.Disks...),
+			HardwareTests:  &results,
 		})
 	case workflow.TypeProvision:
+		if assignment.Provisioning == nil {
+			return a.fail(ctx, assignment, fmt.Errorf("assignment has no provisioning context"))
+		}
+		lease := dhcpprovider.Lease{
+			SiteID:     assignment.SiteID,
+			MachineID:  assignment.MachineID,
+			NetworkID:  assignment.Provisioning.NetworkID,
+			Hostname:   provisioningHostname(assignment.Machine),
+			IPAddress:  assignment.Provisioning.IPAddress,
+			MACAddress: assignment.Provisioning.MACAddress,
+		}
+		if a.handlers.DHCP == nil {
+			return a.fail(ctx, assignment, fmt.Errorf("agent has no dhcp provider"))
+		}
+		if err := a.handlers.DHCP.EnsureLease(ctx, lease); err != nil {
+			return a.fail(ctx, assignment, err)
+		}
+		dnsManaged := false
+		if a.handlers.DNS != nil {
+			zone := assignment.Provisioning.ProvisioningDomain
+			if zone == "" {
+				zone = "provisioning.sprout.local"
+			}
+			if err := a.handlers.DNS.EnsureRecord(ctx, dnsprovider.Record{
+				SiteID:    assignment.SiteID,
+				MachineID: assignment.MachineID,
+				Zone:      zone,
+				Hostname:  provisioningHostname(assignment.Machine),
+				Address:   assignment.Provisioning.IPAddress,
+			}); err != nil {
+				_ = a.handlers.DHCP.ReleaseLease(ctx, assignment.SiteID, assignment.MachineID)
+				return a.fail(ctx, assignment, err)
+			}
+			dnsManaged = true
+		}
+		cleanupProvisioning := func() {
+			_ = a.handlers.DHCP.ReleaseLease(ctx, assignment.SiteID, assignment.MachineID)
+			if dnsManaged && a.handlers.DNS != nil {
+				zone := assignment.Provisioning.ProvisioningDomain
+				if zone == "" {
+					zone = "provisioning.sprout.local"
+				}
+				_ = a.handlers.DNS.DeleteRecord(ctx, zone, provisioningHostname(assignment.Machine))
+			}
+		}
 		if err := a.publishStatus(ctx, messaging.WorkflowStatus{
 			WorkflowID:    assignment.WorkflowID,
 			MachineID:     assignment.MachineID,
@@ -153,6 +214,7 @@ func (a *Agent) handleAssignment(ctx context.Context, assignment messaging.Assig
 			return err
 		}
 		if _, err := a.renderIPXE(assignment); err != nil {
+			cleanupProvisioning()
 			return a.fail(ctx, assignment, err)
 		}
 		if err := a.publishStatus(ctx, messaging.WorkflowStatus{
@@ -167,6 +229,7 @@ func (a *Agent) handleAssignment(ctx context.Context, assignment messaging.Assig
 			return err
 		}
 		if _, err := a.renderAutoinstall(assignment); err != nil {
+			cleanupProvisioning()
 			return a.fail(ctx, assignment, err)
 		}
 		return a.publishStatus(ctx, messaging.WorkflowStatus{
@@ -279,6 +342,20 @@ func (a *Agent) handleAssignment(ctx context.Context, assignment messaging.Assig
 	case workflow.TypeDay2:
 		return a.handleDay2Assignment(ctx, assignment)
 	case workflow.TypeRelease:
+		if a.handlers.DNS != nil {
+			zone := "provisioning.sprout.local"
+			if assignment.Provisioning != nil && assignment.Provisioning.ProvisioningDomain != "" {
+				zone = assignment.Provisioning.ProvisioningDomain
+			}
+			if err := a.handlers.DNS.DeleteRecord(ctx, zone, provisioningHostname(assignment.Machine)); err != nil {
+				return a.fail(ctx, assignment, err)
+			}
+		}
+		if a.handlers.DHCP != nil {
+			if err := a.handlers.DHCP.ReleaseLease(ctx, assignment.SiteID, assignment.MachineID); err != nil {
+				return a.fail(ctx, assignment, err)
+			}
+		}
 		return a.publishStatus(ctx, messaging.WorkflowStatus{
 			WorkflowID:     assignment.WorkflowID,
 			MachineID:      assignment.MachineID,
@@ -298,7 +375,17 @@ func (a *Agent) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
+		status := "ok"
+		code := http.StatusOK
+		if providerhealth.AnyUnhealthy(a.providerHealth) {
+			status = "degraded"
+			code = http.StatusServiceUnavailable
+		}
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":    status,
+			"providers": a.providerHealth,
+		})
 	})
 	mux.HandleFunc("GET /machines/{machineID}/ipxe", func(w http.ResponseWriter, r *http.Request) {
 		assignment, ok := a.assignment(r.PathValue("machineID"))
@@ -438,6 +525,31 @@ func bootSourceFromInput(value string) machine.BootSource {
 	default:
 		return machine.BootSourceVirtualMedia
 	}
+}
+
+type providerHealthReporter interface {
+	Health() providerhealth.Report
+}
+
+func collectProviderHealth(handlers Handlers) []providerhealth.Report {
+	reports := make([]providerhealth.Report, 0, 3)
+	if reporter, ok := handlers.DHCP.(providerHealthReporter); ok {
+		reports = append(reports, reporter.Health())
+	}
+	if reporter, ok := handlers.DNS.(providerHealthReporter); ok {
+		reports = append(reports, reporter.Health())
+	}
+	if reporter, ok := handlers.HWTest.(providerHealthReporter); ok {
+		reports = append(reports, reporter.Health())
+	}
+	return reports
+}
+
+func provisioningHostname(host machine.Machine) string {
+	if strings.TrimSpace(host.Hostname) != "" {
+		return host.Hostname
+	}
+	return host.ID
 }
 
 func (a *Agent) handleArtifactSync(ctx context.Context, request messaging.ArtifactSyncRequest) error {

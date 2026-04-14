@@ -21,6 +21,7 @@ import (
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
 	"github.com/opencenter/openCenter-sprout/internal/platform/observability"
+	providerhealth "github.com/opencenter/openCenter-sprout/internal/providers/health"
 )
 
 var errUnauthorized = errors.New("unauthorized")
@@ -33,6 +34,7 @@ type Config struct {
 	Verifier          Verifier
 	RegistrationToken string
 	Metrics           *observability.Metrics
+	ProviderHealth    []providerhealth.Report
 }
 
 type actorKey struct{}
@@ -52,9 +54,16 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 	})
 
 	router.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{
-			"status":  "ok",
-			"version": "0.1.0",
+		status := "ok"
+		code := http.StatusOK
+		if providerhealth.AnyUnhealthy(cfg.ProviderHealth) {
+			status = "degraded"
+			code = http.StatusServiceUnavailable
+		}
+		writeJSON(w, code, map[string]any{
+			"status":    status,
+			"version":   "0.1.0",
+			"providers": cfg.ProviderHealth,
 		})
 	})
 
@@ -127,6 +136,93 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 				return
 			}
 			writeJSON(w, http.StatusOK, item)
+		})
+		r.Get("/v1/networks", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListNetworks(r.Context(), actorFromContext(r.Context()), r.URL.Query().Get("siteId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Post("/v1/networks", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				SiteID     string   `json:"siteId"`
+				Name       string   `json:"name"`
+				CIDR       string   `json:"cidr"`
+				Gateway    string   `json:"gateway"`
+				DNS        []string `json:"dns"`
+				RangeStart string   `json:"rangeStart"`
+				RangeEnd   string   `json:"rangeEnd"`
+				VLANID     *int     `json:"vlanId"`
+				Purpose    string   `json:"purpose"`
+			}
+			if !decodeJSON(w, r, &req) {
+				return
+			}
+			item, err := service.CreateNetwork(r.Context(), actorFromContext(r.Context()), controlplane.CreateNetworkInput{
+				SiteID:     req.SiteID,
+				Name:       req.Name,
+				CIDR:       req.CIDR,
+				Gateway:    req.Gateway,
+				DNS:        req.DNS,
+				RangeStart: req.RangeStart,
+				RangeEnd:   req.RangeEnd,
+				VLANID:     req.VLANID,
+				Purpose:    req.Purpose,
+			})
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusCreated, item)
+		})
+		r.Get("/v1/networks/{networkId}", func(w http.ResponseWriter, r *http.Request) {
+			item, err := service.GetNetwork(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "networkId"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, item)
+		})
+		r.Get("/v1/ip-allocations", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListIPAllocations(r.Context(), actorFromContext(r.Context()), controlplane.ListIPAllocationsInput{
+				NetworkID: r.URL.Query().Get("networkId"),
+				MachineID: r.URL.Query().Get("machineId"),
+			})
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+		r.Post("/v1/machine-allocations", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				SiteID       string            `json:"siteId"`
+				Count        int               `json:"count"`
+				Labels       map[string]string `json:"labels"`
+				Architecture string            `json:"architecture"`
+				MinMemoryMiB int               `json:"minMemoryMiB"`
+				MinDiskBytes int64             `json:"minDiskBytes"`
+				NetworkID    string            `json:"networkId"`
+			}
+			if !decodeJSON(w, r, &req) {
+				return
+			}
+			items, err := service.AllocateMachines(r.Context(), actorFromContext(r.Context()), controlplane.AllocateMachinesInput{
+				SiteID:       req.SiteID,
+				Count:        req.Count,
+				Labels:       req.Labels,
+				Architecture: req.Architecture,
+				MinMemoryMiB: req.MinMemoryMiB,
+				MinDiskBytes: req.MinDiskBytes,
+				NetworkID:    req.NetworkID,
+			})
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
 		})
 
 		r.Get("/v1/agents", func(w http.ResponseWriter, r *http.Request) {
@@ -279,25 +375,28 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 		})
 		r.Post("/v1/machines", func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
-				SiteID       string            `json:"siteId"`
-				Hostname     string            `json:"hostname"`
-				SerialNumber string            `json:"serialNumber"`
-				AssetTag     string            `json:"assetTag"`
-				Architecture string            `json:"architecture"`
-				Labels       map[string]string `json:"labels"`
-				BMC          *machine.BMC      `json:"bmc"`
+				SiteID       string              `json:"siteId"`
+				Hostname     string              `json:"hostname"`
+				SerialNumber string              `json:"serialNumber"`
+				AssetTag     string              `json:"assetTag"`
+				Architecture string              `json:"architecture"`
+				Labels       map[string]string   `json:"labels"`
+				Interfaces   []machine.Interface `json:"interfaces"`
+				BMC          *machine.BMC        `json:"bmc"`
 			}
 			if !decodeJSON(w, r, &req) {
 				return
 			}
 			item, err := service.CreateMachine(r.Context(), actorFromContext(r.Context()), controlplane.CreateMachineInput{
-				SiteID:       req.SiteID,
-				Hostname:     req.Hostname,
-				SerialNumber: req.SerialNumber,
-				AssetTag:     req.AssetTag,
-				Architecture: req.Architecture,
-				Labels:       req.Labels,
-				BMC:          req.BMC,
+				SiteID:            req.SiteID,
+				Hostname:          req.Hostname,
+				SerialNumber:      req.SerialNumber,
+				AssetTag:          req.AssetTag,
+				Architecture:      req.Architecture,
+				Labels:            req.Labels,
+				Interfaces:        req.Interfaces,
+				ReplaceInterfaces: req.Interfaces != nil,
+				BMC:               req.BMC,
 			})
 			if err != nil {
 				writeControlPlaneError(w, err)
@@ -315,19 +414,22 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 		})
 		r.Patch("/v1/machines/{machineId}", func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
-				Hostname string            `json:"hostname"`
-				AssetTag string            `json:"assetTag"`
-				Labels   map[string]string `json:"labels"`
-				BMC      *machine.BMC      `json:"bmc"`
+				Hostname   string              `json:"hostname"`
+				AssetTag   string              `json:"assetTag"`
+				Labels     map[string]string   `json:"labels"`
+				Interfaces []machine.Interface `json:"interfaces"`
+				BMC        *machine.BMC        `json:"bmc"`
 			}
 			if !decodeJSON(w, r, &req) {
 				return
 			}
 			item, err := service.UpdateMachine(r.Context(), actorFromContext(r.Context()), chi.URLParam(r, "machineId"), controlplane.CreateMachineInput{
-				Hostname: req.Hostname,
-				AssetTag: req.AssetTag,
-				Labels:   req.Labels,
-				BMC:      req.BMC,
+				Hostname:          req.Hostname,
+				AssetTag:          req.AssetTag,
+				Labels:            req.Labels,
+				Interfaces:        req.Interfaces,
+				ReplaceInterfaces: req.Interfaces != nil,
+				BMC:               req.BMC,
 			})
 			if err != nil {
 				writeControlPlaneError(w, err)
@@ -618,6 +720,7 @@ func workflowHandler(service *controlplane.Service, kind workflow.Type) http.Han
 			Reason      string `json:"reason"`
 			ImageRef    string `json:"imageRef"`
 			ProfileRef  string `json:"profileRef"`
+			NetworkID   string `json:"networkId"`
 			BootSource  string `json:"bootSource"`
 			MediaURL    string `json:"mediaUrl"`
 		}
@@ -632,6 +735,7 @@ func workflowHandler(service *controlplane.Service, kind workflow.Type) http.Han
 			Reason:     req.Reason,
 			ImageRef:   req.ImageRef,
 			ProfileRef: req.ProfileRef,
+			NetworkID:  req.NetworkID,
 			BootSource: machine.BootSource(req.BootSource),
 			MediaURL:   req.MediaURL,
 		})

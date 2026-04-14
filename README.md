@@ -118,16 +118,24 @@ go run ./cmd/sprout-cli sites create --name "Lab A" --slug lab-a
 make run-agent
 ```
 
-7. Use the CLI for machine lifecycle actions:
+7. Create a provisioning network and a machine with a PXE-capable interface:
+
+```bash
+go run ./cmd/sprout-cli networks create --site-id <site-id> --name provisioning --cidr 192.0.2.0/24 --gateway 192.0.2.1 --dns 1.1.1.1,8.8.8.8 --range-start 192.0.2.10 --range-end 192.0.2.50 --purpose provisioning
+go run ./cmd/sprout-cli machines create --site-id <site-id> --hostname node-01 --architecture x86_64 --interface id=iface-1,name=eth0,macAddress=52:54:00:12:34:56,pxeEnabled=true,networkName=provisioning
+```
+
+8. Use the CLI for machine lifecycle and capacity actions:
 
 ```bash
 go run ./cmd/sprout-cli artifacts create --ref ubuntu-cache --name "Ubuntu Cache" --backend filesystem --base-url http://localhost:8081/artifacts --prefix ubuntu/24.04
 go run ./cmd/sprout-cli images create --ref ubuntu-24.04 --name "Ubuntu 24.04" --architecture x86_64 --artifact-ref ubuntu-cache --kernel-path vmlinuz --initrd-path initrd
 go run ./cmd/sprout-cli profiles create --ref default --name "Default" --cloud-config-template '#cloud-config
 hostname: {{ hostname }}'
-go run ./cmd/sprout-cli machines create --site-id <site-id> --hostname node-01 --architecture x86_64
 go run ./cmd/sprout-cli machines commission <machine-id> --reason "commission for adoption"
-go run ./cmd/sprout-cli machines provision <machine-id> --image-ref ubuntu-24.04 --profile-ref default
+go run ./cmd/sprout-cli machines provision <machine-id> --image-ref ubuntu-24.04 --profile-ref default --network-id <network-id>
+go run ./cmd/sprout-cli ip-allocations list --machine-id <machine-id>
+go run ./cmd/sprout-cli machines allocate --site-id <site-id> --count 2 --label role=worker --architecture x86_64 --min-memory-mib 16384 --min-disk-bytes 536870912000
 go run ./cmd/sprout-cli machines image <machine-id> --media-url https://cache.example.com/ubuntu.iso --boot-source virtual-media
 go run ./cmd/sprout-cli machines power-on <machine-id> --reason "restore service"
 go run ./cmd/sprout-cli machines power-off <machine-id> --reason "maintenance window"
@@ -162,6 +170,8 @@ For headless secret and transport hardening, the agent and API also accept:
 Workflow assignments and artifact sync jobs are targeted to the most recent capable site agent and carry renewable lease metadata so reconnects and multi-agent sites can recover cleanly.
 
 The API also exposes Prometheus-compatible metrics at `/metrics`, returns an `X-Request-Id` header on every response, and supports integration jobs for webhook or OpenMetadata export plus HTTP-based inventory import.
+
+Infrastructure providers are selected per capability with `SPROUT_<CAP>_PROVIDER=builtin|external`. Builtin network/IPAM/allocation use PostgreSQL. Builtin DHCP and DNS use the site agent and require `SPROUT_DHCP_BIND_INTERFACE`, `SPROUT_DHCP_BIND_ADDR`, and `SPROUT_DNS_BIND_ADDR`. External providers use bearer-auth REST endpoints at `SPROUT_<CAP>_EXTERNAL_URL`, and provisioning DNS records default to `SPROUT_PROVISIONING_DOMAIN=provisioning.sprout.local`.
 
 ## Language and Runtime Direction
 

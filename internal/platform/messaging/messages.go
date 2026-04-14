@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
+	corehwtest "github.com/opencenter/openCenter-sprout/internal/core/hwtest"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
 	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/syncjob"
@@ -11,16 +12,27 @@ import (
 )
 
 type Assignment struct {
-	WorkflowID  string                 `json:"workflowId"`
-	MachineID   string                 `json:"machineId"`
-	SiteID      string                 `json:"siteId"`
-	Type        workflow.Type          `json:"type"`
-	RequestedBy string                 `json:"requestedBy"`
-	Machine     machine.Machine        `json:"machine"`
-	Input       map[string]string      `json:"input"`
-	Image       *provisioning.Image    `json:"image,omitempty"`
-	Profile     *provisioning.Profile  `json:"profile,omitempty"`
-	Artifact    *provisioning.Artifact `json:"artifact,omitempty"`
+	WorkflowID   string                 `json:"workflowId"`
+	MachineID    string                 `json:"machineId"`
+	SiteID       string                 `json:"siteId"`
+	Type         workflow.Type          `json:"type"`
+	RequestedBy  string                 `json:"requestedBy"`
+	Machine      machine.Machine        `json:"machine"`
+	Input        map[string]string      `json:"input"`
+	Image        *provisioning.Image    `json:"image,omitempty"`
+	Profile      *provisioning.Profile  `json:"profile,omitempty"`
+	Artifact     *provisioning.Artifact `json:"artifact,omitempty"`
+	Provisioning *ProvisioningContext   `json:"provisioning,omitempty"`
+}
+
+type ProvisioningContext struct {
+	NetworkID          string   `json:"networkId"`
+	CIDR               string   `json:"cidr"`
+	Gateway            string   `json:"gateway"`
+	DNS                []string `json:"dns"`
+	IPAddress          string   `json:"ipAddress"`
+	MACAddress         string   `json:"macAddress"`
+	ProvisioningDomain string   `json:"provisioningDomain,omitempty"`
 }
 
 type Heartbeat struct {
@@ -43,6 +55,7 @@ type WorkflowStatus struct {
 	PowerState     machine.PowerState  `json:"powerState,omitempty"`
 	Interfaces     []machine.Interface `json:"interfaces,omitempty"`
 	Disks          []machine.Disk      `json:"disks,omitempty"`
+	HardwareTests  *corehwtest.Result  `json:"hardwareTests,omitempty"`
 	EvidenceRefs   []string            `json:"evidenceRefs,omitempty"`
 	Error          string              `json:"error,omitempty"`
 }

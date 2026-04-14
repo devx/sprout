@@ -137,6 +137,320 @@ func TestRegisterAndListAgents(t *testing.T) {
 	}
 }
 
+func TestCreateAndListNetworks(t *testing.T) {
+	svc := controlplane.NewService(store.NewMemory(), controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins": auth.RoleAdmin,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(context.Background(), controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"admin-token": {Subject: "admin-1", Groups: []string{"sprout-admins"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/networks", bytes.NewBufferString(`{"siteId":"`+siteRecord.ID+`","name":"provisioning","cidr":"192.0.2.0/24","gateway":"192.0.2.1","dns":["1.1.1.1","8.8.8.8"],"rangeStart":"192.0.2.10","rangeEnd":"192.0.2.50","vlanId":120,"purpose":"provisioning"}`))
+	createReq.Header.Set("Authorization", "Bearer admin-token")
+	createReq.Header.Set("Content-Type", "application/json")
+	createResp := httptest.NewRecorder()
+	handler.ServeHTTP(createResp, createReq)
+	if createResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", createResp.Code, createResp.Body.String())
+	}
+
+	var created struct {
+		ID      string   `json:"id"`
+		SiteID  string   `json:"siteId"`
+		Name    string   `json:"name"`
+		DNS     []string `json:"dns"`
+		Purpose string   `json:"purpose"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	if created.SiteID != siteRecord.ID || created.Name != "provisioning" || len(created.DNS) != 2 || created.Purpose != "provisioning" {
+		t.Fatalf("unexpected created network %#v", created)
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/v1/networks?siteId="+siteRecord.ID, nil)
+	listReq.Header.Set("Authorization", "Bearer admin-token")
+	listResp := httptest.NewRecorder()
+	handler.ServeHTTP(listResp, listReq)
+	if listResp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", listResp.Code, listResp.Body.String())
+	}
+
+	var payload struct {
+		Items []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(listResp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode list response: %v", err)
+	}
+	if len(payload.Items) != 1 || payload.Items[0].ID != created.ID || payload.Items[0].Name != "provisioning" {
+		t.Fatalf("unexpected list payload %#v", payload)
+	}
+}
+
+func TestCreateMachinePersistsInterfaces(t *testing.T) {
+	svc := controlplane.NewService(store.NewMemory(), controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins": auth.RoleAdmin,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(context.Background(), controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"admin-token": {Subject: "admin-1", Groups: []string{"sprout-admins"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/machines", bytes.NewBufferString(`{"siteId":"`+siteRecord.ID+`","hostname":"node-01","architecture":"x86_64","interfaces":[{"id":"iface-1","name":"eth0","macAddress":"52:54:00:12:34:56","pxeEnabled":true,"networkName":"provisioning"}]}`))
+	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", resp.Code, resp.Body.String())
+	}
+
+	var payload struct {
+		Interfaces []machine.Interface `json:"interfaces"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	if len(payload.Interfaces) != 1 || payload.Interfaces[0].MACAddress != "52:54:00:12:34:56" {
+		t.Fatalf("expected interface to be persisted, got %#v", payload.Interfaces)
+	}
+}
+
+func TestListIPAllocations(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", controlplane.RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"provision"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	if _, err := svc.CreateArtifact(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateArtifactInput{
+		Ref:     "ubuntu-cache",
+		Name:    "Ubuntu Cache",
+		Backend: provisioning.ArtifactBackendFilesystem,
+		BaseURL: "http://cache.site.example.com/artifacts",
+		Prefix:  "ubuntu/24.04",
+	}); err != nil {
+		t.Fatalf("create artifact: %v", err)
+	}
+	if _, err := svc.CreateImage(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateImageInput{
+		Ref:          "ubuntu-24.04",
+		Name:         "Ubuntu 24.04",
+		Architecture: "x86_64",
+		ArtifactRef:  "ubuntu-cache",
+		KernelPath:   "vmlinuz",
+		InitrdPath:   "initrd",
+	}); err != nil {
+		t.Fatalf("create image: %v", err)
+	}
+	if _, err := svc.CreateProfile(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateProfileInput{
+		Ref:                 "default",
+		Name:                "Default",
+		CloudConfigTemplate: "#cloud-config\nhostname: {{ hostname }}\n",
+	}); err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	networkRecord, err := svc.CreateNetwork(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateNetworkInput{
+		SiteID:     siteRecord.ID,
+		Name:       "provisioning",
+		CIDR:       "192.0.2.0/24",
+		Gateway:    "192.0.2.1",
+		DNS:        []string{"1.1.1.1"},
+		RangeStart: "192.0.2.10",
+		RangeEnd:   "192.0.2.50",
+	})
+	if err != nil {
+		t.Fatalf("create network: %v", err)
+	}
+	host, err := svc.CreateMachine(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+	host.Interfaces = []machine.Interface{{
+		ID:         "iface-1",
+		Name:       "eth0",
+		MACAddress: "52:54:00:12:34:56",
+		PXEEnabled: true,
+	}}
+	if err := memStore.UpdateMachine(ctx, host); err != nil {
+		t.Fatalf("update machine: %v", err)
+	}
+	if _, err := svc.StartWorkflow(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.StartWorkflowInput{
+		MachineID:  host.ID,
+		Type:       workflow.TypeProvision,
+		Reason:     "provision",
+		ImageRef:   "ubuntu-24.04",
+		ProfileRef: "default",
+		NetworkID:  networkRecord.ID,
+	}); err != nil {
+		t.Fatalf("start workflow: %v", err)
+	}
+
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"operator-token": {Subject: "operator-1", Groups: []string{"sprout-operators"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/ip-allocations?machineId="+host.ID, nil)
+	req.Header.Set("Authorization", "Bearer operator-token")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+
+	var payload struct {
+		Items []struct {
+			MachineID string `json:"machineId"`
+			NetworkID string `json:"networkId"`
+			IPAddress string `json:"ipAddress"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode list response: %v", err)
+	}
+	if len(payload.Items) != 1 || payload.Items[0].MachineID != host.ID || payload.Items[0].NetworkID != networkRecord.ID || payload.Items[0].IPAddress == "" {
+		t.Fatalf("unexpected IP allocations payload %#v", payload)
+	}
+}
+
+func TestAllocateMachines(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, controlplane.Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, controlplane.CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.CreateMachine(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+		Labels:       map[string]string{"role": "worker", "memoryMiB": "32768"},
+		Interfaces: []machine.Interface{{
+			ID:         "iface-1",
+			Name:       "eth0",
+			MACAddress: "52:54:00:12:34:56",
+			PXEEnabled: true,
+		}},
+		ReplaceInterfaces: true,
+	}); err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"operator-token": {Subject: "operator-1", Groups: []string{"sprout-operators"}},
+			},
+		},
+		RegistrationToken: "sprout-registration-token",
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/machine-allocations", bytes.NewBufferString(`{"siteId":"`+siteRecord.ID+`","count":1,"labels":{"role":"worker"},"architecture":"x86_64","minMemoryMiB":16384}`))
+	req.Header.Set("Authorization", "Bearer operator-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+	}
+
+	var payload struct {
+		Items []struct {
+			Hostname string `json:"hostname"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(payload.Items) != 1 || payload.Items[0].Hostname != "node-01" {
+		t.Fatalf("unexpected allocation payload %#v", payload)
+	}
+}
+
 func TestGetWorkflowEvents(t *testing.T) {
 	memStore := store.NewMemory()
 	svc := controlplane.NewService(memStore, controlplane.Config{
@@ -911,7 +1225,7 @@ func TestIntegrationJobRunImportsInventory(t *testing.T) {
 	}
 
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"items":[{"hostname":"imported-01","serialNumber":"serial-imported","architecture":"x86_64","assetTag":"asset-1"}]}`))
+		_, _ = w.Write([]byte(`{"items":[{"hostname":"imported-01","serialNumber":"serial-imported","architecture":"x86_64","assetTag":"asset-1","interfaces":[{"id":"iface-1","name":"eth0","macAddress":"52:54:00:12:34:56","pxeEnabled":true,"networkName":"provisioning"}]}]}`))
 	}))
 	defer source.Close()
 
@@ -964,6 +1278,9 @@ func TestIntegrationJobRunImportsInventory(t *testing.T) {
 	}
 	if len(payload.Items) != 1 || payload.Items[0].Hostname != "imported-01" {
 		t.Fatalf("expected imported machine in site inventory, got %+v", payload.Items)
+	}
+	if len(payload.Items[0].Interfaces) != 1 || payload.Items[0].Interfaces[0].MACAddress != "52:54:00:12:34:56" {
+		t.Fatalf("expected imported interfaces to be preserved, got %+v", payload.Items[0].Interfaces)
 	}
 }
 

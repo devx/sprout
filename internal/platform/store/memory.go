@@ -14,6 +14,7 @@ import (
 	"github.com/opencenter/openCenter-sprout/internal/core/evidence"
 	"github.com/opencenter/openCenter-sprout/internal/core/integrationjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	corenetwork "github.com/opencenter/openCenter-sprout/internal/core/network"
 	"github.com/opencenter/openCenter-sprout/internal/core/policy"
 	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
@@ -36,6 +37,8 @@ type Memory struct {
 	sites           map[string]site.Site
 	agents          map[string]site.Agent
 	machines        map[string]machine.Machine
+	networks        map[string]corenetwork.Network
+	ipAllocations   map[string]corenetwork.IPAllocation
 	discoveries     map[string]discovery.Record
 	artifacts       map[string]provisioning.Artifact
 	images          map[string]provisioning.Image
@@ -57,6 +60,8 @@ func NewMemory() *Memory {
 		sites:           map[string]site.Site{},
 		agents:          map[string]site.Agent{},
 		machines:        map[string]machine.Machine{},
+		networks:        map[string]corenetwork.Network{},
+		ipAllocations:   map[string]corenetwork.IPAllocation{},
 		discoveries:     map[string]discovery.Record{},
 		artifacts:       map[string]provisioning.Artifact{},
 		images:          map[string]provisioning.Image{},

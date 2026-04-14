@@ -8,7 +8,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 
+	"github.com/opencenter/openCenter-sprout/internal/core/machine"
 	"github.com/spf13/cobra"
 )
 
@@ -26,6 +29,8 @@ func NewRootCommand(cfg Config) *cobra.Command {
 
 	root.AddCommand(
 		newSitesCommand(cfg, client),
+		newNetworksCommand(cfg, client),
+		newIPAllocationsCommand(cfg, client),
 		newAgentsCommand(cfg, client),
 		newArtifactsCommand(cfg, client),
 		newImagesCommand(cfg, client),
@@ -42,6 +47,105 @@ func NewRootCommand(cfg Config) *cobra.Command {
 		newAuditCommand(cfg, client),
 	)
 	return root
+}
+
+func newNetworksCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "networks"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List networks",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			siteID, _ := cmd.Flags().GetString("site-id")
+			path := "/v1/networks"
+			if siteID != "" {
+				path += "?siteId=" + siteID
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, cmd.OutOrStdout())
+		},
+	}
+	list.Flags().String("site-id", "", "filter by site id")
+	get := &cobra.Command{
+		Use:   "get <network-id>",
+		Short: "Get one network",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/networks/"+args[0], nil, cmd.OutOrStdout())
+		},
+	}
+	create := &cobra.Command{
+		Use:   "create",
+		Short: "Create a network definition",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			siteID, _ := cmd.Flags().GetString("site-id")
+			name, _ := cmd.Flags().GetString("name")
+			cidr, _ := cmd.Flags().GetString("cidr")
+			gateway, _ := cmd.Flags().GetString("gateway")
+			dns, _ := cmd.Flags().GetStringSlice("dns")
+			rangeStart, _ := cmd.Flags().GetString("range-start")
+			rangeEnd, _ := cmd.Flags().GetString("range-end")
+			vlanID, _ := cmd.Flags().GetInt("vlan-id")
+			purpose, _ := cmd.Flags().GetString("purpose")
+			payload := map[string]any{
+				"siteId":     siteID,
+				"name":       name,
+				"cidr":       cidr,
+				"gateway":    gateway,
+				"dns":        dns,
+				"rangeStart": rangeStart,
+				"rangeEnd":   rangeEnd,
+				"purpose":    purpose,
+			}
+			if cmd.Flags().Changed("vlan-id") {
+				payload["vlanId"] = vlanID
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/networks", payload, cmd.OutOrStdout())
+		},
+	}
+	create.Flags().String("site-id", "", "site id")
+	create.Flags().String("name", "", "network name")
+	create.Flags().String("cidr", "", "network CIDR")
+	create.Flags().String("gateway", "", "default gateway")
+	create.Flags().StringSlice("dns", nil, "comma-separated DNS resolvers")
+	create.Flags().String("range-start", "", "allocatable range start")
+	create.Flags().String("range-end", "", "allocatable range end")
+	create.Flags().Int("vlan-id", 0, "optional VLAN id")
+	create.Flags().String("purpose", "provisioning", "network purpose")
+	_ = create.MarkFlagRequired("site-id")
+	_ = create.MarkFlagRequired("name")
+	_ = create.MarkFlagRequired("cidr")
+	_ = create.MarkFlagRequired("gateway")
+	_ = create.MarkFlagRequired("range-start")
+	_ = create.MarkFlagRequired("range-end")
+	cmd.AddCommand(list, get, create)
+	return cmd
+}
+
+func newIPAllocationsCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "ip-allocations"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List IP allocations",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			networkID, _ := cmd.Flags().GetString("network-id")
+			machineID, _ := cmd.Flags().GetString("machine-id")
+			path := "/v1/ip-allocations"
+			query := []string{}
+			if networkID != "" {
+				query = append(query, "networkId="+networkID)
+			}
+			if machineID != "" {
+				query = append(query, "machineId="+machineID)
+			}
+			if len(query) > 0 {
+				path += "?" + strings.Join(query, "&")
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, cmd.OutOrStdout())
+		},
+	}
+	list.Flags().String("network-id", "", "filter by network id")
+	list.Flags().String("machine-id", "", "filter by machine id")
+	cmd.AddCommand(list)
+	return cmd
 }
 
 func newSitesCommand(cfg Config, client *http.Client) *cobra.Command {
@@ -126,16 +230,23 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 			siteID, _ := cmd.Flags().GetString("site-id")
 			hostname, _ := cmd.Flags().GetString("hostname")
 			architecture, _ := cmd.Flags().GetString("architecture")
-			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/machines", map[string]string{
+			interfaceFlags, _ := cmd.Flags().GetStringArray("interface")
+			interfaces, err := interfacesFromFlags(interfaceFlags)
+			if err != nil {
+				return err
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/machines", map[string]any{
 				"siteId":       siteID,
 				"hostname":     hostname,
 				"architecture": architecture,
+				"interfaces":   interfaces,
 			}, cmd.OutOrStdout())
 		},
 	}
 	create.Flags().String("site-id", "", "site id")
 	create.Flags().String("hostname", "", "machine hostname")
 	create.Flags().String("architecture", "", "machine architecture")
+	create.Flags().StringArray("interface", nil, "machine interface in key=value form, e.g. id=iface-1,name=eth0,macAddress=52:54:00:12:34:56,pxeEnabled=true")
 	_ = create.MarkFlagRequired("site-id")
 	_ = create.MarkFlagRequired("architecture")
 
@@ -183,16 +294,44 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 			reason, _ := cmd.Flags().GetString("reason")
 			imageRef, _ := cmd.Flags().GetString("image-ref")
 			profileRef, _ := cmd.Flags().GetString("profile-ref")
+			networkID, _ := cmd.Flags().GetString("network-id")
 			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/machines/"+args[0]+"/actions/provision", map[string]string{
 				"reason":     reason,
 				"imageRef":   imageRef,
 				"profileRef": profileRef,
+				"networkId":  networkID,
 			}, cmd.OutOrStdout())
 		},
 	}
 	provision.Flags().String("reason", "", "provision reason")
 	provision.Flags().String("image-ref", "ubuntu-24.04", "image ref")
 	provision.Flags().String("profile-ref", "default", "profile ref")
+	provision.Flags().String("network-id", "", "network id")
+	allocate := &cobra.Command{
+		Use:   "allocate",
+		Short: "Allocate machines matching constraints",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			siteID, _ := cmd.Flags().GetString("site-id")
+			count, _ := cmd.Flags().GetInt("count")
+			architecture, _ := cmd.Flags().GetString("architecture")
+			minMemoryMiB, _ := cmd.Flags().GetInt("min-memory-mib")
+			labels, _ := cmd.Flags().GetStringSlice("label")
+			payload := map[string]any{
+				"siteId":       siteID,
+				"count":        count,
+				"architecture": architecture,
+				"minMemoryMiB": minMemoryMiB,
+				"labels":       labelsFromFlags(labels),
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/machine-allocations", payload, cmd.OutOrStdout())
+		},
+	}
+	allocate.Flags().String("site-id", "", "site id")
+	allocate.Flags().Int("count", 1, "number of machines")
+	allocate.Flags().String("architecture", "", "required architecture")
+	allocate.Flags().Int("min-memory-mib", 0, "minimum memory in MiB")
+	allocate.Flags().StringSlice("label", nil, "required label in key=value form")
+	_ = allocate.MarkFlagRequired("site-id")
 
 	image := &cobra.Command{
 		Use:   "image <machine-id>",
@@ -378,7 +517,7 @@ func newMachinesCommand(cfg Config, client *http.Client) *cobra.Command {
 	_ = remoteTask.MarkFlagRequired("approval-id")
 	_ = remoteTask.MarkFlagRequired("command")
 
-	cmd.AddCommand(create, list, get, commission, provision, image, powerOn, powerOff, powerCycle, bootSource, release, reboot, reprovision, maintenanceEnter, maintenanceExit, remoteTask)
+	cmd.AddCommand(create, list, get, commission, provision, allocate, image, powerOn, powerOff, powerCycle, bootSource, release, reboot, reprovision, maintenanceEnter, maintenanceExit, remoteTask)
 	return cmd
 }
 
@@ -875,4 +1014,60 @@ func requestJSON(ctx context.Context, client *http.Client, cfg Config, method, p
 	}
 	_, _ = output.Write(responseBody)
 	return nil
+}
+
+func labelsFromFlags(items []string) map[string]string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, item := range items {
+		key, value, ok := strings.Cut(item, "=")
+		if !ok {
+			continue
+		}
+		out[key] = value
+	}
+	return out
+}
+
+func interfacesFromFlags(items []string) ([]machine.Interface, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	out := make([]machine.Interface, 0, len(items))
+	for _, item := range items {
+		if strings.TrimSpace(item) == "" {
+			continue
+		}
+		var iface machine.Interface
+		for _, field := range strings.Split(item, ",") {
+			key, value, ok := strings.Cut(field, "=")
+			if !ok {
+				return nil, fmt.Errorf("invalid interface field %q", field)
+			}
+			switch strings.TrimSpace(key) {
+			case "id":
+				iface.ID = strings.TrimSpace(value)
+			case "name":
+				iface.Name = strings.TrimSpace(value)
+			case "macAddress":
+				iface.MACAddress = strings.TrimSpace(value)
+			case "ipAddress":
+				iface.IPAddress = strings.TrimSpace(value)
+			case "networkName":
+				iface.NetworkName = strings.TrimSpace(value)
+			case "pxeEnabled":
+				enabled, err := strconv.ParseBool(strings.TrimSpace(value))
+				if err != nil {
+					return nil, fmt.Errorf("invalid pxeEnabled value %q", value)
+				}
+				iface.PXEEnabled = enabled
+			default:
+				return nil, fmt.Errorf("unsupported interface key %q", key)
+			}
+		}
+		out = append(out, iface)
+	}
+	return out, nil
 }

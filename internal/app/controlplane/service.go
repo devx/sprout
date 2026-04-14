@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	coreallocation "github.com/opencenter/openCenter-sprout/internal/core/allocation"
 	"github.com/opencenter/openCenter-sprout/internal/core/approval"
 	"github.com/opencenter/openCenter-sprout/internal/core/audit"
 	"github.com/opencenter/openCenter-sprout/internal/core/day2"
@@ -18,6 +19,7 @@ import (
 	"github.com/opencenter/openCenter-sprout/internal/core/evidence"
 	"github.com/opencenter/openCenter-sprout/internal/core/integrationjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	corenetwork "github.com/opencenter/openCenter-sprout/internal/core/network"
 	"github.com/opencenter/openCenter-sprout/internal/core/policy"
 	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
@@ -26,6 +28,10 @@ import (
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
 	"github.com/opencenter/openCenter-sprout/internal/platform/store"
+	allocationprovider "github.com/opencenter/openCenter-sprout/internal/providers/allocation"
+	dnsprovider "github.com/opencenter/openCenter-sprout/internal/providers/dns"
+	ipamprovider "github.com/opencenter/openCenter-sprout/internal/providers/ipam"
+	networkprovider "github.com/opencenter/openCenter-sprout/internal/providers/network"
 )
 
 var ErrForbidden = errors.New("forbidden")
@@ -44,6 +50,13 @@ type repository interface {
 	GetMachine(ctx context.Context, id string) (machine.Machine, error)
 	UpdateMachine(ctx context.Context, item machine.Machine) error
 	ListMachines(ctx context.Context, siteID string) ([]machine.Machine, error)
+	CreateNetwork(ctx context.Context, item corenetwork.Network) error
+	GetNetwork(ctx context.Context, id string) (corenetwork.Network, error)
+	ListNetworks(ctx context.Context, siteID string) ([]corenetwork.Network, error)
+	CreateIPAllocation(ctx context.Context, item corenetwork.IPAllocation) error
+	UpdateIPAllocation(ctx context.Context, item corenetwork.IPAllocation) error
+	FindActiveIPAllocation(ctx context.Context, networkID, machineID string) (corenetwork.IPAllocation, error)
+	ListIPAllocations(ctx context.Context, networkID, machineID string) ([]corenetwork.IPAllocation, error)
 	CreateDiscovery(ctx context.Context, item discovery.Record) error
 	GetDiscovery(ctx context.Context, id string) (discovery.Record, error)
 	UpdateDiscovery(ctx context.Context, item discovery.Record) error
@@ -93,13 +106,23 @@ type repository interface {
 }
 
 type Config struct {
-	RoleMappings map[string]auth.Role
-	HTTPClient   *http.Client
+	RoleMappings       map[string]auth.Role
+	HTTPClient         *http.Client
+	Allocation         allocationprovider.Provider
+	DNS                dnsprovider.Provider
+	Network            networkprovider.Provider
+	IPAM               ipamprovider.Provider
+	ProvisioningDomain string
 }
 
 type Service struct {
-	repo repository
-	cfg  Config
+	repo               repository
+	cfg                Config
+	allocation         allocationprovider.Provider
+	dns                dnsprovider.Provider
+	network            networkprovider.Provider
+	ipam               ipamprovider.Provider
+	provisioningDomain string
 }
 
 type Actor struct {
@@ -115,14 +138,16 @@ type CreateSiteInput struct {
 }
 
 type CreateMachineInput struct {
-	SiteID       string
-	Hostname     string
-	SerialNumber string
-	AssetTag     string
-	Architecture string
-	Labels       map[string]string
-	Lifecycle    machine.State
-	BMC          *machine.BMC
+	SiteID            string
+	Hostname          string
+	SerialNumber      string
+	AssetTag          string
+	Architecture      string
+	Labels            map[string]string
+	Interfaces        []machine.Interface
+	ReplaceInterfaces bool
+	Lifecycle         machine.State
+	BMC               *machine.BMC
 }
 
 type StartWorkflowInput struct {
@@ -133,6 +158,7 @@ type StartWorkflowInput struct {
 	Command     string
 	ImageRef    string
 	ProfileRef  string
+	NetworkID   string
 	BootSource  machine.BootSource
 	MediaURL    string
 	RequestedBy string
@@ -143,6 +169,18 @@ type RegisterAgentInput struct {
 	AgentName    string
 	Version      string
 	Capabilities []string
+}
+
+type CreateNetworkInput struct {
+	SiteID     string
+	Name       string
+	CIDR       string
+	Gateway    string
+	DNS        []string
+	RangeStart string
+	RangeEnd   string
+	VLANID     *int
+	Purpose    string
 }
 
 type CreateArtifactInput struct {
@@ -178,11 +216,50 @@ type CreateIntegrationJobInput struct {
 	Endpoint  string
 }
 
+type ListIPAllocationsInput struct {
+	NetworkID string
+	MachineID string
+}
+
+type AllocateMachinesInput struct {
+	SiteID       string
+	Count        int
+	Labels       map[string]string
+	Architecture string
+	MinMemoryMiB int
+	MinDiskBytes int64
+	NetworkID    string
+}
+
 const staleHeartbeatThreshold = 5 * time.Minute
 const workflowLeaseTTL = 2 * time.Minute
 
 func NewService(repo repository, cfg Config) *Service {
-	return &Service{repo: repo, cfg: cfg}
+	allocation := cfg.Allocation
+	if allocation == nil {
+		allocation = allocationprovider.NewBuiltin(repo)
+	}
+	network := cfg.Network
+	if network == nil {
+		network = networkprovider.NewBuiltin(repo)
+	}
+	provisioningDomain := cfg.ProvisioningDomain
+	if provisioningDomain == "" {
+		provisioningDomain = "provisioning.sprout.local"
+	}
+	ipam := cfg.IPAM
+	if ipam == nil {
+		ipam = ipamprovider.NewBuiltin(repo)
+	}
+	return &Service{
+		repo:               repo,
+		cfg:                cfg,
+		allocation:         allocation,
+		dns:                cfg.DNS,
+		network:            network,
+		ipam:               ipam,
+		provisioningDomain: provisioningDomain,
+	}
 }
 
 func (s *Service) ResolveActor(claims auth.Claims) Actor {
@@ -214,6 +291,114 @@ func (s *Service) GetSite(ctx context.Context, actor Actor, siteID string) (site
 		return site.Site{}, err
 	}
 	return item, nil
+}
+
+func (s *Service) CreateNetwork(ctx context.Context, actor Actor, input CreateNetworkInput) (corenetwork.Network, error) {
+	if err := s.requireSitePermission(actor, input.SiteID, auth.PermissionWrite); err != nil {
+		return corenetwork.Network{}, err
+	}
+	if _, err := s.repo.GetSite(ctx, input.SiteID); err != nil {
+		return corenetwork.Network{}, fmt.Errorf("get site: %w", err)
+	}
+
+	purpose := input.Purpose
+	if purpose == "" {
+		purpose = corenetwork.PurposeProvisioning
+	}
+	now := time.Now().UTC()
+	item := corenetwork.Network{
+		ID:         uuid.NewString(),
+		SiteID:     input.SiteID,
+		Name:       input.Name,
+		CIDR:       input.CIDR,
+		Gateway:    input.Gateway,
+		DNS:        append([]string(nil), input.DNS...),
+		RangeStart: input.RangeStart,
+		RangeEnd:   input.RangeEnd,
+		VLANID:     input.VLANID,
+		Purpose:    purpose,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if err := s.network.CreateNetwork(ctx, item); err != nil {
+		return corenetwork.Network{}, err
+	}
+	s.writeAudit(ctx, actor, "network", item.ID, "network.created", "succeeded", map[string]string{
+		"siteId":  item.SiteID,
+		"purpose": item.Purpose,
+	})
+	return item, nil
+}
+
+func (s *Service) GetNetwork(ctx context.Context, actor Actor, networkID string) (corenetwork.Network, error) {
+	item, err := s.network.GetNetwork(ctx, networkID)
+	if err != nil {
+		return corenetwork.Network{}, err
+	}
+	if err := s.requireSitePermission(actor, item.SiteID, auth.PermissionRead); err != nil {
+		return corenetwork.Network{}, err
+	}
+	return item, nil
+}
+
+func (s *Service) ListNetworks(ctx context.Context, actor Actor, siteID string) ([]corenetwork.Network, error) {
+	if siteID != "" {
+		if err := s.requireSitePermission(actor, siteID, auth.PermissionRead); err != nil {
+			return nil, err
+		}
+		return s.network.ListNetworks(ctx, siteID)
+	}
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return nil, ErrForbidden
+	}
+	return s.network.ListNetworks(ctx, "")
+}
+
+func (s *Service) ListIPAllocations(ctx context.Context, actor Actor, input ListIPAllocationsInput) ([]corenetwork.IPAllocation, error) {
+	if input.MachineID != "" {
+		host, err := s.repo.GetMachine(ctx, input.MachineID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.requireSitePermission(actor, host.SiteID, auth.PermissionRead); err != nil {
+			return nil, err
+		}
+	}
+	if input.NetworkID != "" {
+		network, err := s.network.GetNetwork(ctx, input.NetworkID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.requireSitePermission(actor, network.SiteID, auth.PermissionRead); err != nil {
+			return nil, err
+		}
+	}
+	if input.NetworkID == "" && input.MachineID == "" && !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return nil, ErrForbidden
+	}
+	return s.ipam.List(ctx, input.NetworkID, input.MachineID)
+}
+
+func (s *Service) AllocateMachines(ctx context.Context, actor Actor, input AllocateMachinesInput) ([]coreallocation.Match, error) {
+	if err := s.requireSitePermission(actor, input.SiteID, auth.PermissionOperate); err != nil {
+		return nil, err
+	}
+	if _, err := s.repo.GetSite(ctx, input.SiteID); err != nil {
+		return nil, err
+	}
+	count := input.Count
+	if count <= 0 {
+		count = 1
+	}
+	return s.allocation.Allocate(ctx, coreallocation.Request{
+		SiteID:       input.SiteID,
+		Count:        count,
+		Labels:       cloneMap(input.Labels),
+		Architecture: input.Architecture,
+		MinMemoryMiB: input.MinMemoryMiB,
+		MinDiskBytes: input.MinDiskBytes,
+		NetworkID:    input.NetworkID,
+	})
 }
 
 func (s *Service) CreateSite(ctx context.Context, actor Actor, input CreateSiteInput) (site.Site, error) {
@@ -264,6 +449,7 @@ func (s *Service) CreateMachine(ctx context.Context, actor Actor, input CreateMa
 		LifecycleState: state,
 		PowerState:     machine.PowerStateUnknown,
 		Labels:         cloneMap(input.Labels),
+		Interfaces:     cloneInterfaces(input.Interfaces),
 		BMC:            input.BMC,
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -433,6 +619,9 @@ func (s *Service) UpdateMachine(ctx context.Context, actor Actor, machineID stri
 	if input.BMC != nil {
 		item.BMC = input.BMC
 	}
+	if input.ReplaceInterfaces {
+		item.Interfaces = cloneInterfaces(input.Interfaces)
+	}
 	item.UpdatedAt = time.Now().UTC()
 	if err := s.repo.UpdateMachine(ctx, item); err != nil {
 		return machine.Machine{}, err
@@ -514,6 +703,7 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 	if err != nil {
 		return workflow.Run{}, fmt.Errorf("get machine: %w", err)
 	}
+	originalHost := host
 	if err := s.requireSitePermission(actor, host.SiteID, auth.PermissionOperate); err != nil {
 		return workflow.Run{}, err
 	}
@@ -531,14 +721,64 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 	var image *provisioning.Image
 	var profile *provisioning.Profile
 	var artifact *provisioning.Artifact
+	var provisioningContext *messaging.ProvisioningContext
+	cleanup := make([]func(context.Context), 0, 2)
+	defer func() {
+		if err == nil {
+			return
+		}
+		if originalHost.ID != "" {
+			_ = s.repo.UpdateMachine(ctx, originalHost)
+		}
+		for idx := len(cleanup) - 1; idx >= 0; idx-- {
+			cleanup[idx](ctx)
+		}
+	}()
 	if input.Type == workflow.TypeProvision {
 		resolvedImage, resolvedProfile, resolvedArtifact, err := s.resolveProvisioningResources(ctx, input.ImageRef, input.ProfileRef)
 		if err != nil {
 			return workflow.Run{}, err
 		}
+		provisioningInterface, err := selectProvisioningInterface(host)
+		if err != nil {
+			return workflow.Run{}, err
+		}
+		network, err := s.resolveProvisioningNetwork(ctx, host.SiteID, input.NetworkID)
+		if err != nil {
+			return workflow.Run{}, err
+		}
+		allocation, hadAllocation, err := s.ensureProvisioningAllocation(ctx, host, network.ID, provisioningInterface.MACAddress)
+		if err != nil {
+			return workflow.Run{}, err
+		}
+		if !hadAllocation {
+			cleanup = append(cleanup, func(ctx context.Context) { _ = s.ipam.Release(ctx, network.ID, host.ID) })
+		}
 		image = resolvedImage
 		profile = resolvedProfile
 		artifact = resolvedArtifact
+		provisioningContext = &messaging.ProvisioningContext{
+			NetworkID:          network.ID,
+			CIDR:               network.CIDR,
+			Gateway:            network.Gateway,
+			DNS:                append([]string(nil), network.DNS...),
+			IPAddress:          allocation.IPAddress,
+			MACAddress:         allocation.MACAddress,
+			ProvisioningDomain: s.provisioningDomain,
+		}
+		if s.dns != nil {
+			record := dnsprovider.Record{
+				SiteID:    host.SiteID,
+				MachineID: host.ID,
+				Zone:      s.provisioningDomain,
+				Hostname:  provisioningHostname(host),
+				Address:   allocation.IPAddress,
+			}
+			if err := s.dns.EnsureRecord(ctx, record); err != nil {
+				return workflow.Run{}, err
+			}
+			cleanup = append(cleanup, func(ctx context.Context) { _ = s.dns.DeleteRecord(ctx, record.Zone, record.Hostname) })
+		}
 	}
 
 	nextState, err := desiredStateForWorkflow(host.LifecycleState, input.Type)
@@ -568,11 +808,19 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 			"command":    input.Command,
 			"imageRef":   input.ImageRef,
 			"profileRef": input.ProfileRef,
+			"networkId":  input.NetworkID,
 			"bootSource": string(input.BootSource),
 			"mediaUrl":   input.MediaURL,
 		},
 		CreatedAt: now,
 		UpdatedAt: now,
+	}
+	if provisioningContext != nil {
+		run.Input["networkId"] = provisioningContext.NetworkID
+		run.Input["ipAddress"] = provisioningContext.IPAddress
+		run.Input["macAddress"] = provisioningContext.MACAddress
+		run.Input["dns"] = strings.Join(provisioningContext.DNS, ",")
+		run.Input["provisioningDomain"] = provisioningContext.ProvisioningDomain
 	}
 	if err := s.repo.CreateWorkflow(ctx, run); err != nil {
 		return workflow.Run{}, fmt.Errorf("create workflow: %w", err)
@@ -594,16 +842,17 @@ func (s *Service) StartWorkflow(ctx context.Context, actor Actor, input StartWor
 		SiteID:         run.SiteID,
 		AgentID:        selectedAgent.ID,
 	}, messaging.Assignment{
-		WorkflowID:  run.ID,
-		MachineID:   run.MachineID,
-		SiteID:      run.SiteID,
-		Type:        run.Type,
-		RequestedBy: actor.Subject,
-		Machine:     host,
-		Input:       run.Input,
-		Image:       image,
-		Profile:     profile,
-		Artifact:    artifact,
+		WorkflowID:   run.ID,
+		MachineID:    run.MachineID,
+		SiteID:       run.SiteID,
+		Type:         run.Type,
+		RequestedBy:  actor.Subject,
+		Machine:      host,
+		Input:        run.Input,
+		Image:        image,
+		Profile:      profile,
+		Artifact:     artifact,
+		Provisioning: provisioningContext,
 	}))
 	if err != nil {
 		return workflow.Run{}, fmt.Errorf("marshal assignment: %w", err)
@@ -938,9 +1187,39 @@ func (s *Service) HandleWorkflowStatus(ctx context.Context, update messaging.Wor
 	if len(update.Disks) > 0 {
 		host.Disks = append([]machine.Disk(nil), update.Disks...)
 	}
+	if update.HardwareTests != nil {
+		if len(host.Interfaces) == 0 && len(update.HardwareTests.Interfaces) > 0 {
+			host.Interfaces = append([]machine.Interface(nil), update.HardwareTests.Interfaces...)
+		}
+		if len(host.Disks) == 0 && len(update.HardwareTests.Disks) > 0 {
+			host.Disks = append([]machine.Disk(nil), update.HardwareTests.Disks...)
+		}
+	}
 	host.UpdatedAt = now
 	if err := s.repo.UpdateMachine(ctx, host); err != nil {
 		return err
+	}
+	if update.Type == workflow.TypeRelease && update.Status == workflow.StatusSucceeded {
+		if s.dns != nil {
+			zone := run.Input["provisioningDomain"]
+			if zone == "" {
+				zone = s.provisioningDomain
+			}
+			if err := s.dns.DeleteRecord(ctx, zone, provisioningHostname(host)); err != nil {
+				return err
+			}
+		}
+		allocations, err := s.ipam.List(ctx, "", host.ID)
+		if err != nil {
+			return err
+		}
+		for _, item := range allocations {
+			if item.ReleasedAt == nil {
+				if err := s.ipam.Release(ctx, item.NetworkID, host.ID); err != nil {
+					return err
+				}
+			}
+		}
 	}
 
 	outcome := "succeeded"
@@ -1016,6 +1295,13 @@ func cloneMap(input map[string]string) map[string]string {
 	return out
 }
 
+func cloneInterfaces(input []machine.Interface) []machine.Interface {
+	if len(input) == 0 {
+		return nil
+	}
+	return append([]machine.Interface(nil), input...)
+}
+
 func (s *Service) selectCapableAgent(ctx context.Context, siteID string, kind workflow.Type, action string) (site.Agent, error) {
 	agents, err := s.repo.ListAgents(ctx, siteID)
 	if err != nil {
@@ -1041,6 +1327,23 @@ func (s *Service) selectCapableAgent(ctx context.Context, siteID string, kind wo
 	return site.Agent{}, fmt.Errorf("no capable agent registered for workflow type %s", kind)
 }
 
+func (s *Service) ensureProvisioningAllocation(ctx context.Context, host machine.Machine, networkID, macAddress string) (corenetwork.IPAllocation, bool, error) {
+	existing, err := s.ipam.Get(ctx, host.ID, networkID)
+	if err == nil {
+		return existing, true, nil
+	}
+	allocation, err := s.ipam.Allocate(ctx, ipamprovider.AllocationRequest{
+		NetworkID:  networkID,
+		MachineID:  host.ID,
+		MACAddress: macAddress,
+		Hostname:   provisioningHostname(host),
+	})
+	if err != nil {
+		return corenetwork.IPAllocation{}, false, err
+	}
+	return allocation, false, nil
+}
+
 func (s *Service) resolveProvisioningResources(ctx context.Context, imageRef, profileRef string) (*provisioning.Image, *provisioning.Profile, *provisioning.Artifact, error) {
 	image, err := s.repo.GetImageByRef(ctx, imageRef)
 	if err != nil {
@@ -1055,6 +1358,50 @@ func (s *Service) resolveProvisioningResources(ctx context.Context, imageRef, pr
 		return nil, nil, nil, fmt.Errorf("unknown artifact %q", image.ArtifactRef)
 	}
 	return &image, &profile, &artifact, nil
+}
+
+func (s *Service) resolveProvisioningNetwork(ctx context.Context, siteID, networkID string) (corenetwork.Network, error) {
+	if networkID != "" {
+		network, err := s.network.GetNetwork(ctx, networkID)
+		if err != nil {
+			return corenetwork.Network{}, err
+		}
+		if network.SiteID != siteID {
+			return corenetwork.Network{}, fmt.Errorf("network %s does not belong to site %s", networkID, siteID)
+		}
+		return network, nil
+	}
+
+	networks, err := s.network.ListNetworks(ctx, siteID)
+	if err != nil {
+		return corenetwork.Network{}, err
+	}
+	provisioningNetworks := []corenetwork.Network{}
+	for _, item := range networks {
+		if item.Purpose == "" || item.Purpose == corenetwork.PurposeProvisioning {
+			provisioningNetworks = append(provisioningNetworks, item)
+		}
+	}
+	if len(provisioningNetworks) != 1 {
+		return corenetwork.Network{}, fmt.Errorf("expected exactly one provisioning network for site %s", siteID)
+	}
+	return provisioningNetworks[0], nil
+}
+
+func selectProvisioningInterface(host machine.Machine) (machine.Interface, error) {
+	for _, item := range host.Interfaces {
+		if item.PXEEnabled && strings.TrimSpace(item.MACAddress) != "" {
+			return item, nil
+		}
+	}
+	return machine.Interface{}, fmt.Errorf("machine %s has no pxe-enabled interface", host.ID)
+}
+
+func provisioningHostname(host machine.Machine) string {
+	if strings.TrimSpace(host.Hostname) != "" {
+		return host.Hostname
+	}
+	return host.ID
 }
 
 func validateBMCWorkflow(host machine.Machine, input StartWorkflowInput) error {

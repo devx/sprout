@@ -2,7 +2,9 @@ package siteagent
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/opencenter/openCenter-sprout/internal/app/controlplane"
@@ -13,6 +15,11 @@ import (
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
 	"github.com/opencenter/openCenter-sprout/internal/platform/outbox"
 	"github.com/opencenter/openCenter-sprout/internal/platform/store"
+	dhcpprovider "github.com/opencenter/openCenter-sprout/internal/providers/dhcp"
+	dnsprovider "github.com/opencenter/openCenter-sprout/internal/providers/dns"
+	providerhealth "github.com/opencenter/openCenter-sprout/internal/providers/health"
+	hwtestprovider "github.com/opencenter/openCenter-sprout/internal/providers/hwtest"
+	"github.com/opencenter/openCenter-sprout/internal/providers/reservation"
 )
 
 func TestCommissionAssignmentUpdatesWorkflowAndMachineFacts(t *testing.T) {
@@ -66,6 +73,7 @@ func TestCommissionAssignmentUpdatesWorkflowAndMachineFacts(t *testing.T) {
 	}, bus, Handlers{
 		PowerCycler: stubPowerCycler{},
 		BMCExecutor: stubBMCExecutor{},
+		HWTest:      hwtestprovider.NewBuiltin(stubTaskRunner{outputs: defaultHardwareInventoryOutputs()}),
 		NetbootURL:  "http://boot.site.example.com",
 		MetadataURL: "http://metadata.site.example.com",
 		HTTPClient:  http.DefaultClient,
@@ -105,6 +113,13 @@ func TestCommissionAssignmentUpdatesWorkflowAndMachineFacts(t *testing.T) {
 	}
 	if len(updatedMachine.Interfaces) == 0 || len(updatedMachine.Disks) == 0 {
 		t.Fatalf("expected machine facts to be populated")
+	}
+	events, err := svc.ListWorkflowEvents(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, run.ID)
+	if err != nil {
+		t.Fatalf("list workflow events: %v", err)
+	}
+	if len(events) == 0 || events[len(events)-1].Status != workflow.StatusSucceeded {
+		t.Fatalf("expected commissioning workflow succeeded, got %#v", events)
 	}
 }
 
@@ -161,6 +176,17 @@ func TestProvisionAssignmentPublishesProgressEventsAndSucceeds(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create profile: %v", err)
 	}
+	if _, err := svc.CreateNetwork(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateNetworkInput{
+		SiteID:     siteRecord.ID,
+		Name:       "provisioning",
+		CIDR:       "192.0.2.0/24",
+		Gateway:    "192.0.2.1",
+		DNS:        []string{"1.1.1.1"},
+		RangeStart: "192.0.2.10",
+		RangeEnd:   "192.0.2.50",
+	}); err != nil {
+		t.Fatalf("create network: %v", err)
+	}
 	host, err := svc.CreateMachine(ctx, controlplane.Actor{Subject: "operator-1", Role: auth.RoleOperator}, controlplane.CreateMachineInput{
 		SiteID:       siteRecord.ID,
 		Architecture: "x86_64",
@@ -170,10 +196,22 @@ func TestProvisionAssignmentPublishesProgressEventsAndSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create machine: %v", err)
 	}
+	host.Interfaces = []machine.Interface{{
+		ID:         "iface-1",
+		Name:       "eth0",
+		MACAddress: "52:54:00:12:34:56",
+		PXEEnabled: true,
+	}}
+	if err := repo.UpdateMachine(ctx, host); err != nil {
+		t.Fatalf("update machine interfaces: %v", err)
+	}
 
 	if err := svc.Subscribe(bus); err != nil {
 		t.Fatalf("subscribe control plane: %v", err)
 	}
+	registry := reservation.NewRegistry()
+	dhcp := dhcpprovider.NewBuiltin("eth0", ":67", registry)
+	dns := dnsprovider.NewBuiltin(":53", registry)
 	agent := New(AgentConfig{
 		AgentID:      agentRecord.ID,
 		AgentName:    agentRecord.AgentName,
@@ -185,6 +223,8 @@ func TestProvisionAssignmentPublishesProgressEventsAndSucceeds(t *testing.T) {
 	}, bus, Handlers{
 		PowerCycler: stubPowerCycler{},
 		BMCExecutor: stubBMCExecutor{},
+		DHCP:        dhcp,
+		DNS:         dns,
 		NetbootURL:  "http://boot.site.example.com",
 		MetadataURL: "http://metadata.site.example.com",
 		HTTPClient:  http.DefaultClient,
@@ -218,6 +258,12 @@ func TestProvisionAssignmentPublishesProgressEventsAndSucceeds(t *testing.T) {
 	}
 	if events[len(events)-1].Status != workflow.StatusSucceeded {
 		t.Fatalf("expected final event succeeded, got %q", events[len(events)-1].Status)
+	}
+	if lease, ok := dhcp.Lease(siteRecord.ID, host.ID); !ok || lease.Address == "" {
+		t.Fatalf("expected DHCP lease to exist, got %#v %v", lease, ok)
+	}
+	if record, ok := dns.LookupName("provisioning.sprout.local", host.Hostname); !ok || record.Address == "" {
+		t.Fatalf("expected DNS record to exist, got %#v %v", record, ok)
 	}
 }
 
@@ -354,6 +400,113 @@ func TestDay2MaintenanceEnterAssignmentPublishesSucceededStatus(t *testing.T) {
 	}
 	if envelope.Payload.LifecycleState != machine.StateMaintenance {
 		t.Fatalf("expected lifecycle state maintenance, got %q", envelope.Payload.LifecycleState)
+	}
+}
+
+func TestReleaseAssignmentRemovesBuiltinDHCPAndDNSReservations(t *testing.T) {
+	registry := reservation.NewRegistry()
+	dhcp := dhcpprovider.NewBuiltin("eth0", ":67", registry)
+	dns := dnsprovider.NewBuiltin(":53", registry)
+	if err := dhcp.EnsureLease(context.Background(), dhcpprovider.Lease{
+		SiteID:     "site-1",
+		MachineID:  "machine-1",
+		NetworkID:  "network-1",
+		Hostname:   "node-01",
+		IPAddress:  "192.0.2.10",
+		MACAddress: "52:54:00:12:34:56",
+	}); err != nil {
+		t.Fatalf("seed dhcp lease: %v", err)
+	}
+	if err := dns.EnsureRecord(context.Background(), dnsprovider.Record{
+		SiteID:    "site-1",
+		MachineID: "machine-1",
+		Zone:      "provisioning.sprout.local",
+		Hostname:  "node-01",
+		Address:   "192.0.2.10",
+	}); err != nil {
+		t.Fatalf("seed dns record: %v", err)
+	}
+
+	bus := &recordingBus{}
+	agent := New(AgentConfig{
+		AgentID:   "agent-1",
+		AgentName: "agent-a",
+		SiteID:    "site-1",
+		SiteSlug:  "lab-a",
+	}, bus, Handlers{
+		DHCP: dhcp,
+		DNS:  dns,
+	})
+
+	if err := agent.handleAssignment(context.Background(), messaging.Assignment{
+		WorkflowID: "workflow-1",
+		MachineID:  "machine-1",
+		SiteID:     "site-1",
+		Type:       workflow.TypeRelease,
+		Machine: machine.Machine{
+			ID:       "machine-1",
+			SiteID:   "site-1",
+			Hostname: "node-01",
+		},
+		Provisioning: &messaging.ProvisioningContext{
+			ProvisioningDomain: "provisioning.sprout.local",
+		},
+	}); err != nil {
+		t.Fatalf("handle release assignment: %v", err)
+	}
+	if _, ok := dhcp.Lease("site-1", "machine-1"); ok {
+		t.Fatalf("expected DHCP lease to be released")
+	}
+	if _, ok := dns.LookupName("provisioning.sprout.local", "node-01"); ok {
+		t.Fatalf("expected DNS record to be removed")
+	}
+}
+
+func TestHealthHandlerReportsProviderReadiness(t *testing.T) {
+	agent := New(AgentConfig{AgentID: "agent-1", SiteID: "site-1", SiteSlug: "lab-a"}, &recordingBus{}, Handlers{
+		ProviderHealth: []providerhealth.Report{
+			{Name: "dhcp", Mode: "builtin", Status: providerhealth.StatusNotConfigured},
+			{Name: "dns", Mode: "builtin", Status: providerhealth.StatusHealthy},
+		},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	resp := httptest.NewRecorder()
+	agent.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.Code)
+	}
+	var payload struct {
+		Status    string                  `json:"status"`
+		Providers []providerhealth.Report `json:"providers"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode health payload: %v", err)
+	}
+	if payload.Status != "ok" || len(payload.Providers) != 2 {
+		t.Fatalf("unexpected health payload %#v", payload)
+	}
+}
+
+type stubTaskRunner struct {
+	outputs map[string]string
+}
+
+func (s stubTaskRunner) Run(_ context.Context, command string) (string, error) {
+	if output, ok := s.outputs[command]; ok {
+		return output, nil
+	}
+	return "", nil
+}
+
+func defaultHardwareInventoryOutputs() map[string]string {
+	return map[string]string{
+		"uname -m":            "x86_64\n",
+		"free -m":             "Mem:           32000\n",
+		"lsblk -J -b":         `{"blockdevices":[{"name":"nvme0n1","size":"512110190592","model":"Generic NVMe","serial":"disk-serial-1","type":"disk"}]}`,
+		"ip -j link":          `[{"ifname":"lo","address":"00:00:00:00:00:00","operstate":"UNKNOWN"},{"ifname":"eth0","address":"52:54:00:12:34:56","operstate":"UP"}]`,
+		"stress-ng --version": "stress-ng 0.17.0\n",
+		"smartctl --version":  "smartctl 7.4\n",
 	}
 }
 

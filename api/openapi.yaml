@@ -15,6 +15,7 @@ servers:
 tags:
   - name: Health
   - name: Sites
+  - name: Networks
   - name: Artifacts
   - name: Images
   - name: Profiles
@@ -127,6 +128,128 @@ paths:
                 $ref: '#/components/schemas/SiteHealth'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/networks:
+    get:
+      tags: [Networks]
+      summary: List networks
+      operationId: listNetworks
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: siteId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Networks retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Network'
+                required: [items]
+    post:
+      tags: [Networks]
+      summary: Create a network
+      operationId: createNetwork
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateNetworkRequest'
+      responses:
+        '201':
+          description: Network created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Network'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/networks/{networkId}:
+    get:
+      tags: [Networks]
+      summary: Get a network
+      operationId: getNetwork
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/NetworkId'
+      responses:
+        '200':
+          description: Network retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Network'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/ip-allocations:
+    get:
+      tags: [Networks]
+      summary: List IP allocations
+      operationId: listIPAllocations
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: networkId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: machineId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: IP allocations retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/IPAllocation'
+                required: [items]
+  /v1/machine-allocations:
+    post:
+      tags: [Machines]
+      summary: Allocate ready machines that satisfy a request
+      operationId: allocateMachines
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachineAllocationRequest'
+      responses:
+        '200':
+          description: Matching machines returned
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MachineAllocationMatch'
+                required: [items]
   /v1/machines:
     get:
       tags: [Machines]
@@ -1135,6 +1258,12 @@ components:
       required: true
       schema:
         type: string
+    NetworkId:
+      name: networkId
+      in: path
+      required: true
+      schema:
+        type: string
     WorkflowId:
       name: workflowId
       in: path
@@ -1208,10 +1337,27 @@ components:
       properties:
         status:
           type: string
-          const: ok
+          enum: [ok, degraded]
         version:
           type: string
+        providers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProviderHealth'
       required: [status, version]
+    ProviderHealth:
+      type: object
+      properties:
+        name:
+          type: string
+        mode:
+          type: string
+        status:
+          type: string
+          enum: [healthy, not_configured, unhealthy]
+        message:
+          type: string
+      required: [name, mode, status]
     Site:
       type: object
       properties:
@@ -1429,6 +1575,10 @@ components:
           type: object
           additionalProperties:
             type: string
+        interfaces:
+          type: array
+          items:
+            $ref: '#/components/schemas/Interface'
         bmc:
           $ref: '#/components/schemas/BMCEndpoint'
       required: [siteId, architecture]
@@ -1443,6 +1593,10 @@ components:
           type: object
           additionalProperties:
             type: string
+        interfaces:
+          type: array
+          items:
+            $ref: '#/components/schemas/Interface'
         bmc:
           $ref: '#/components/schemas/BMCEndpoint'
     ActionRequest:
@@ -1459,11 +1613,132 @@ components:
           type: string
         profileRef:
           type: string
+        networkId:
+          type: string
         requestedBy:
           type: string
         reason:
           type: string
       required: [imageRef, profileRef]
+    Network:
+      type: object
+      properties:
+        id:
+          type: string
+        siteId:
+          type: string
+        name:
+          type: string
+        cidr:
+          type: string
+        gateway:
+          type: string
+        dns:
+          type: array
+          items:
+            type: string
+        rangeStart:
+          type: string
+        rangeEnd:
+          type: string
+        vlanId:
+          type: integer
+          nullable: true
+        purpose:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      required: [id, siteId, name, cidr, gateway, dns, rangeStart, rangeEnd, purpose, createdAt, updatedAt]
+    CreateNetworkRequest:
+      type: object
+      properties:
+        siteId:
+          type: string
+        name:
+          type: string
+        cidr:
+          type: string
+        gateway:
+          type: string
+        dns:
+          type: array
+          items:
+            type: string
+        rangeStart:
+          type: string
+        rangeEnd:
+          type: string
+        vlanId:
+          type: integer
+          nullable: true
+        purpose:
+          type: string
+      required: [siteId, name, cidr, gateway, rangeStart, rangeEnd]
+    IPAllocation:
+      type: object
+      properties:
+        id:
+          type: string
+        networkId:
+          type: string
+        machineId:
+          type: string
+        ipAddress:
+          type: string
+        macAddress:
+          type: string
+        hostname:
+          type: string
+        allocatedAt:
+          type: string
+          format: date-time
+        releasedAt:
+          type: string
+          format: date-time
+          nullable: true
+      required: [id, networkId, machineId, ipAddress, macAddress, allocatedAt]
+    MachineAllocationRequest:
+      type: object
+      properties:
+        siteId:
+          type: string
+        count:
+          type: integer
+          minimum: 1
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        architecture:
+          type: string
+        minMemoryMiB:
+          type: integer
+          minimum: 0
+        minDiskBytes:
+          type: integer
+          format: int64
+          minimum: 0
+        networkId:
+          type: string
+      required: [siteId]
+    MachineAllocationMatch:
+      type: object
+      properties:
+        machineId:
+          type: string
+        hostname:
+          type: string
+        siteId:
+          type: string
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+      required: [machineId, siteId]
     ImageMachineRequest:
       type: object
       properties:

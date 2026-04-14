@@ -34,4 +34,10 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.AgentRegistrationToken != "sprout-registration-token" {
 		t.Fatalf("unexpected registration token %q", cfg.AgentRegistrationToken)
 	}
+	if cfg.NetworkProvider != "builtin" || cfg.IPAMProvider != "builtin" || cfg.DHCPProvider != "builtin" || cfg.DNSProvider != "builtin" || cfg.HWTestProvider != "builtin" || cfg.AllocationProvider != "builtin" {
+		t.Fatalf("expected builtin defaults for providers, got %#v", cfg)
+	}
+	if cfg.ProvisioningDomain != "provisioning.sprout.local" {
+		t.Fatalf("unexpected provisioning domain %q", cfg.ProvisioningDomain)
+	}
 }

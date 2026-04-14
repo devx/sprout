@@ -14,11 +14,12 @@ import (
 )
 
 type InventoryRecord struct {
-	Hostname     string            `json:"hostname"`
-	SerialNumber string            `json:"serialNumber"`
-	Architecture string            `json:"architecture"`
-	AssetTag     string            `json:"assetTag,omitempty"`
-	Labels       map[string]string `json:"labels,omitempty"`
+	Hostname     string              `json:"hostname"`
+	SerialNumber string              `json:"serialNumber"`
+	Architecture string              `json:"architecture"`
+	AssetTag     string              `json:"assetTag,omitempty"`
+	Labels       map[string]string   `json:"labels,omitempty"`
+	Interfaces   []machine.Interface `json:"interfaces,omitempty"`
 }
 
 type MetadataEnvelope struct {

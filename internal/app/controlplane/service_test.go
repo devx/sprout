@@ -8,12 +8,15 @@ import (
 
 	"github.com/opencenter/openCenter-sprout/internal/core/discovery"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	corenetwork "github.com/opencenter/openCenter-sprout/internal/core/network"
 	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
 	"github.com/opencenter/openCenter-sprout/internal/platform/store"
+	dnsprovider "github.com/opencenter/openCenter-sprout/internal/providers/dns"
+	ipamprovider "github.com/opencenter/openCenter-sprout/internal/providers/ipam"
 )
 
 func TestCommissionRequestCreatesPendingWorkflowAuditAndOutbox(t *testing.T) {
@@ -267,6 +270,376 @@ func TestStartWorkflowRejectsWhenNoAgentSupportsWorkflowType(t *testing.T) {
 	}
 }
 
+func TestStartProvisionWorkflowRejectsMachineWithoutPXEInterface(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"provision"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	if _, err := svc.CreateArtifact(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateArtifactInput{
+		Ref:     "ubuntu-cache",
+		Name:    "Ubuntu Cache",
+		Backend: provisioning.ArtifactBackendFilesystem,
+		BaseURL: "http://cache.site.example.com/artifacts",
+		Prefix:  "ubuntu/24.04",
+	}); err != nil {
+		t.Fatalf("create artifact: %v", err)
+	}
+	if _, err := svc.CreateImage(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateImageInput{
+		Ref:          "ubuntu-24.04",
+		Name:         "Ubuntu 24.04",
+		Architecture: "x86_64",
+		ArtifactRef:  "ubuntu-cache",
+		KernelPath:   "vmlinuz",
+		InitrdPath:   "initrd",
+	}); err != nil {
+		t.Fatalf("create image: %v", err)
+	}
+	if _, err := svc.CreateProfile(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateProfileInput{
+		Ref:                 "default",
+		Name:                "Default",
+		CloudConfigTemplate: "#cloud-config\nhostname: {{ hostname }}\n",
+	}); err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	if _, err := svc.CreateNetwork(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateNetworkInput{
+		SiteID:     siteRecord.ID,
+		Name:       "provisioning",
+		CIDR:       "192.0.2.0/24",
+		Gateway:    "192.0.2.1",
+		DNS:        []string{"1.1.1.1"},
+		RangeStart: "192.0.2.10",
+		RangeEnd:   "192.0.2.50",
+	}); err != nil {
+		t.Fatalf("create network: %v", err)
+	}
+
+	host, err := svc.CreateMachine(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	_, err = svc.StartWorkflow(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, StartWorkflowInput{
+		MachineID:  host.ID,
+		Type:       workflow.TypeProvision,
+		Reason:     "provision",
+		ImageRef:   "ubuntu-24.04",
+		ProfileRef: "default",
+	})
+	if err == nil || !strings.Contains(err.Error(), "pxe-enabled interface") {
+		t.Fatalf("expected PXE interface validation error, got %v", err)
+	}
+}
+
+func TestStartProvisionWorkflowAllocatesProvisioningContext(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"provision"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	if _, err := svc.CreateArtifact(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateArtifactInput{
+		Ref:     "ubuntu-cache",
+		Name:    "Ubuntu Cache",
+		Backend: provisioning.ArtifactBackendFilesystem,
+		BaseURL: "http://cache.site.example.com/artifacts",
+		Prefix:  "ubuntu/24.04",
+	}); err != nil {
+		t.Fatalf("create artifact: %v", err)
+	}
+	if _, err := svc.CreateImage(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateImageInput{
+		Ref:          "ubuntu-24.04",
+		Name:         "Ubuntu 24.04",
+		Architecture: "x86_64",
+		ArtifactRef:  "ubuntu-cache",
+		KernelPath:   "vmlinuz",
+		InitrdPath:   "initrd",
+	}); err != nil {
+		t.Fatalf("create image: %v", err)
+	}
+	if _, err := svc.CreateProfile(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateProfileInput{
+		Ref:                 "default",
+		Name:                "Default",
+		CloudConfigTemplate: "#cloud-config\nhostname: {{ hostname }}\n",
+	}); err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	createdNetwork, err := svc.CreateNetwork(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateNetworkInput{
+		SiteID:     siteRecord.ID,
+		Name:       "provisioning",
+		CIDR:       "192.0.2.0/24",
+		Gateway:    "192.0.2.1",
+		DNS:        []string{"1.1.1.1", "8.8.8.8"},
+		RangeStart: "192.0.2.10",
+		RangeEnd:   "192.0.2.50",
+		Purpose:    corenetwork.PurposeProvisioning,
+	})
+	if err != nil {
+		t.Fatalf("create network: %v", err)
+	}
+
+	host, err := svc.CreateMachine(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+	host.Interfaces = []machine.Interface{{
+		ID:         "iface-1",
+		Name:       "eth0",
+		MACAddress: "52:54:00:12:34:56",
+		PXEEnabled: true,
+	}}
+	if err := memStore.UpdateMachine(ctx, host); err != nil {
+		t.Fatalf("update machine with interfaces: %v", err)
+	}
+
+	run, err := svc.StartWorkflow(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, StartWorkflowInput{
+		MachineID:  host.ID,
+		Type:       workflow.TypeProvision,
+		Reason:     "provision",
+		ImageRef:   "ubuntu-24.04",
+		ProfileRef: "default",
+	})
+	if err != nil {
+		t.Fatalf("start workflow: %v", err)
+	}
+	if run.Input["networkId"] != createdNetwork.ID {
+		t.Fatalf("expected workflow input network id %q, got %q", createdNetwork.ID, run.Input["networkId"])
+	}
+	if run.Input["ipAddress"] == "" || run.Input["macAddress"] != "52:54:00:12:34:56" {
+		t.Fatalf("expected allocated network input, got %#v", run.Input)
+	}
+
+	messages, err := memStore.PendingOutbox(ctx)
+	if err != nil {
+		t.Fatalf("pending outbox: %v", err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected 1 pending outbox message, got %d", len(messages))
+	}
+	envelope, err := messaging.DecodeEnvelope[messaging.Assignment](messages[0].Payload)
+	if err != nil {
+		t.Fatalf("decode assignment: %v", err)
+	}
+	if envelope.Payload.Provisioning == nil {
+		t.Fatalf("expected provisioning context on assignment")
+	}
+	if envelope.Payload.Provisioning.NetworkID != createdNetwork.ID || envelope.Payload.Provisioning.Gateway != "192.0.2.1" {
+		t.Fatalf("unexpected provisioning context %#v", envelope.Payload.Provisioning)
+	}
+	if envelope.Payload.Provisioning.IPAddress != run.Input["ipAddress"] {
+		t.Fatalf("expected assignment IP %q, got %q", run.Input["ipAddress"], envelope.Payload.Provisioning.IPAddress)
+	}
+	if len(envelope.Payload.Provisioning.DNS) != 2 {
+		t.Fatalf("expected DNS resolvers in provisioning context, got %#v", envelope.Payload.Provisioning.DNS)
+	}
+}
+
+func TestReleaseWorkflowReleasesActiveIPAllocation(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{
+		Subject: "admin-1",
+		Role:    auth.RoleAdmin,
+	}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"provision", "release"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	if _, err := svc.CreateArtifact(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateArtifactInput{
+		Ref:     "ubuntu-cache",
+		Name:    "Ubuntu Cache",
+		Backend: provisioning.ArtifactBackendFilesystem,
+		BaseURL: "http://cache.site.example.com/artifacts",
+		Prefix:  "ubuntu/24.04",
+	}); err != nil {
+		t.Fatalf("create artifact: %v", err)
+	}
+	if _, err := svc.CreateImage(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateImageInput{
+		Ref:          "ubuntu-24.04",
+		Name:         "Ubuntu 24.04",
+		Architecture: "x86_64",
+		ArtifactRef:  "ubuntu-cache",
+		KernelPath:   "vmlinuz",
+		InitrdPath:   "initrd",
+	}); err != nil {
+		t.Fatalf("create image: %v", err)
+	}
+	if _, err := svc.CreateProfile(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateProfileInput{
+		Ref:                 "default",
+		Name:                "Default",
+		CloudConfigTemplate: "#cloud-config\nhostname: {{ hostname }}\n",
+	}); err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	networkRecord, err := svc.CreateNetwork(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateNetworkInput{
+		SiteID:     siteRecord.ID,
+		Name:       "provisioning",
+		CIDR:       "192.0.2.0/24",
+		Gateway:    "192.0.2.1",
+		DNS:        []string{"1.1.1.1"},
+		RangeStart: "192.0.2.10",
+		RangeEnd:   "192.0.2.50",
+	})
+	if err != nil {
+		t.Fatalf("create network: %v", err)
+	}
+	host, err := svc.CreateMachine(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+	host.Interfaces = []machine.Interface{{
+		ID:         "iface-1",
+		Name:       "eth0",
+		MACAddress: "52:54:00:12:34:56",
+		PXEEnabled: true,
+	}}
+	if err := memStore.UpdateMachine(ctx, host); err != nil {
+		t.Fatalf("update machine with interfaces: %v", err)
+	}
+
+	_, err = svc.StartWorkflow(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, StartWorkflowInput{
+		MachineID:  host.ID,
+		Type:       workflow.TypeProvision,
+		Reason:     "provision",
+		ImageRef:   "ubuntu-24.04",
+		ProfileRef: "default",
+		NetworkID:  networkRecord.ID,
+	})
+	if err != nil {
+		t.Fatalf("start provision workflow: %v", err)
+	}
+	allocation, err := memStore.FindActiveIPAllocation(ctx, networkRecord.ID, host.ID)
+	if err != nil {
+		t.Fatalf("find active allocation: %v", err)
+	}
+	host.LifecycleState = machine.StateProvisioned
+	if err := memStore.UpdateMachine(ctx, host); err != nil {
+		t.Fatalf("update machine to provisioned: %v", err)
+	}
+
+	releaseRun, err := svc.StartWorkflow(ctx, Actor{
+		Subject: "operator-1",
+		Role:    auth.RoleOperator,
+	}, StartWorkflowInput{
+		MachineID: host.ID,
+		Type:      workflow.TypeRelease,
+		Reason:    "release",
+	})
+	if err != nil {
+		t.Fatalf("start release workflow: %v", err)
+	}
+	if err := svc.HandleWorkflowStatus(ctx, messaging.WorkflowStatus{
+		WorkflowID:     releaseRun.ID,
+		MachineID:      host.ID,
+		SiteID:         siteRecord.ID,
+		AgentID:        "agent-a",
+		Type:           workflow.TypeRelease,
+		Status:         workflow.StatusSucceeded,
+		ResultSummary:  "released",
+		LifecycleState: machine.StateReady,
+	}); err != nil {
+		t.Fatalf("handle release workflow status: %v", err)
+	}
+
+	allocations, err := memStore.ListIPAllocations(ctx, networkRecord.ID, host.ID)
+	if err != nil {
+		t.Fatalf("list allocations: %v", err)
+	}
+	if len(allocations) != 1 || allocations[0].IPAddress != allocation.IPAddress || allocations[0].ReleasedAt == nil {
+		t.Fatalf("expected released allocation, got %#v", allocations)
+	}
+}
+
 func TestDiscoveryReportCreatesPendingDiscoveryAndAcceptCreatesMachine(t *testing.T) {
 	ctx := context.Background()
 	memStore := store.NewMemory()
@@ -462,6 +835,17 @@ func TestProvisionWorkflowRequiresKnownImageAndProfileAndPublishesResolvedResour
 	}); err != nil {
 		t.Fatalf("create profile: %v", err)
 	}
+	if _, err := svc.CreateNetwork(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateNetworkInput{
+		SiteID:     siteRecord.ID,
+		Name:       "provisioning",
+		CIDR:       "192.0.2.0/24",
+		Gateway:    "192.0.2.1",
+		DNS:        []string{"1.1.1.1"},
+		RangeStart: "192.0.2.10",
+		RangeEnd:   "192.0.2.50",
+	}); err != nil {
+		t.Fatalf("create network: %v", err)
+	}
 	host, err := svc.CreateMachine(ctx, Actor{
 		Subject: "operator-1",
 		Role:    auth.RoleOperator,
@@ -473,6 +857,15 @@ func TestProvisionWorkflowRequiresKnownImageAndProfileAndPublishesResolvedResour
 	})
 	if err != nil {
 		t.Fatalf("create machine: %v", err)
+	}
+	host.Interfaces = []machine.Interface{{
+		ID:         "iface-1",
+		Name:       "eth0",
+		MACAddress: "52:54:00:12:34:56",
+		PXEEnabled: true,
+	}}
+	if err := memStore.UpdateMachine(ctx, host); err != nil {
+		t.Fatalf("update machine with interfaces: %v", err)
 	}
 
 	run, err := svc.StartWorkflow(ctx, Actor{
@@ -810,4 +1203,232 @@ func TestWorkflowAssignmentTargetsMostRecentCapableAgent(t *testing.T) {
 	if envelope.Metadata.AgentID != newerAgent.ID {
 		t.Fatalf("expected envelope agent id %s, got %s", newerAgent.ID, envelope.Metadata.AgentID)
 	}
+}
+
+func TestStartProvisionWorkflowCreatesExternalDNSRecordAndPersistsProvisioningDomain(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	dns := &recordingDNSProvider{}
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+		DNS:                dns,
+		ProvisioningDomain: "provisioning.sprout.local",
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{Subject: "admin-1", Role: auth.RoleAdmin}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"provision"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	if _, err := svc.CreateArtifact(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateArtifactInput{
+		Ref:     "ubuntu-cache",
+		Name:    "Ubuntu Cache",
+		Backend: provisioning.ArtifactBackendFilesystem,
+		BaseURL: "http://cache.example.com/artifacts",
+		Prefix:  "ubuntu/24.04",
+	}); err != nil {
+		t.Fatalf("create artifact: %v", err)
+	}
+	if _, err := svc.CreateImage(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateImageInput{
+		Ref:          "ubuntu-24.04",
+		Name:         "Ubuntu 24.04",
+		Architecture: "x86_64",
+		ArtifactRef:  "ubuntu-cache",
+		KernelPath:   "vmlinuz",
+		InitrdPath:   "initrd",
+	}); err != nil {
+		t.Fatalf("create image: %v", err)
+	}
+	if _, err := svc.CreateProfile(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateProfileInput{
+		Ref:                 "default",
+		Name:                "Default",
+		CloudConfigTemplate: "#cloud-config\nhostname: {{ hostname }}\n",
+	}); err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	if _, err := svc.CreateNetwork(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateNetworkInput{
+		SiteID:     siteRecord.ID,
+		Name:       "provisioning",
+		CIDR:       "192.0.2.0/24",
+		Gateway:    "192.0.2.1",
+		DNS:        []string{"1.1.1.1"},
+		RangeStart: "192.0.2.10",
+		RangeEnd:   "192.0.2.50",
+	}); err != nil {
+		t.Fatalf("create network: %v", err)
+	}
+	host, err := svc.CreateMachine(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateReady,
+		Interfaces: []machine.Interface{{
+			ID:         "iface-1",
+			Name:       "eth0",
+			MACAddress: "52:54:00:12:34:56",
+			PXEEnabled: true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+
+	run, err := svc.StartWorkflow(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, StartWorkflowInput{
+		MachineID:  host.ID,
+		Type:       workflow.TypeProvision,
+		Reason:     "provision",
+		ImageRef:   "ubuntu-24.04",
+		ProfileRef: "default",
+	})
+	if err != nil {
+		t.Fatalf("start workflow: %v", err)
+	}
+	if len(dns.ensureCalls) != 1 {
+		t.Fatalf("expected DNS record to be ensured, got %#v", dns.ensureCalls)
+	}
+	if dns.ensureCalls[0].Zone != "provisioning.sprout.local" || dns.ensureCalls[0].Hostname != "node-01" {
+		t.Fatalf("unexpected DNS record %#v", dns.ensureCalls[0])
+	}
+	stored, err := memStore.GetWorkflow(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("get workflow: %v", err)
+	}
+	if stored.Input["provisioningDomain"] != "provisioning.sprout.local" {
+		t.Fatalf("expected provisioning domain persisted, got %#v", stored.Input)
+	}
+}
+
+func TestReleaseWorkflowSuccessRemovesExternalDNSAndIPAllocation(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	dns := &recordingDNSProvider{}
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+		DNS:                dns,
+		ProvisioningDomain: "provisioning.sprout.local",
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{Subject: "admin-1", Role: auth.RoleAdmin}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"release"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+	if _, err := svc.CreateNetwork(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateNetworkInput{
+		SiteID:     siteRecord.ID,
+		Name:       "provisioning",
+		CIDR:       "192.0.2.0/24",
+		Gateway:    "192.0.2.1",
+		DNS:        []string{"1.1.1.1"},
+		RangeStart: "192.0.2.10",
+		RangeEnd:   "192.0.2.50",
+	}); err != nil {
+		t.Fatalf("create network: %v", err)
+	}
+	host, err := svc.CreateMachine(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateMachineInput{
+		SiteID:       siteRecord.ID,
+		Architecture: "x86_64",
+		Hostname:     "node-01",
+		Lifecycle:    machine.StateProvisioned,
+	})
+	if err != nil {
+		t.Fatalf("create machine: %v", err)
+	}
+	networkItems, err := svc.network.ListNetworks(ctx, siteRecord.ID)
+	if err != nil {
+		t.Fatalf("list networks: %v", err)
+	}
+	allocation, err := svc.ipam.Allocate(ctx, ipamRequest(networkItems[0].ID, host.ID))
+	if err != nil {
+		t.Fatalf("allocate IP: %v", err)
+	}
+	if err := dns.EnsureRecord(ctx, dnsprovider.Record{
+		SiteID:    siteRecord.ID,
+		MachineID: host.ID,
+		Zone:      "provisioning.sprout.local",
+		Hostname:  host.Hostname,
+		Address:   allocation.IPAddress,
+	}); err != nil {
+		t.Fatalf("ensure dns record: %v", err)
+	}
+
+	run, err := svc.StartWorkflow(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, StartWorkflowInput{
+		MachineID: host.ID,
+		Type:      workflow.TypeRelease,
+		Reason:    "release",
+	})
+	if err != nil {
+		t.Fatalf("start release workflow: %v", err)
+	}
+	if err := svc.HandleWorkflowStatus(ctx, messaging.WorkflowStatus{
+		WorkflowID:     run.ID,
+		MachineID:      host.ID,
+		SiteID:         siteRecord.ID,
+		AgentID:        "agent-a",
+		Type:           workflow.TypeRelease,
+		Status:         workflow.StatusSucceeded,
+		ResultSummary:  "released",
+		LifecycleState: machine.StateReady,
+	}); err != nil {
+		t.Fatalf("handle workflow status: %v", err)
+	}
+	if len(dns.deleteCalls) == 0 || dns.deleteCalls[len(dns.deleteCalls)-1] != "provisioning.sprout.local/node-01" {
+		t.Fatalf("expected DNS delete, got %#v", dns.deleteCalls)
+	}
+	items, err := svc.ipam.List(ctx, "", host.ID)
+	if err != nil {
+		t.Fatalf("list allocations: %v", err)
+	}
+	if len(items) != 1 || items[0].ReleasedAt == nil {
+		t.Fatalf("expected released allocation, got %#v", items)
+	}
+}
+
+func ipamRequest(networkID, machineID string) ipamprovider.AllocationRequest {
+	return ipamprovider.AllocationRequest{
+		NetworkID:  networkID,
+		MachineID:  machineID,
+		MACAddress: "52:54:00:12:34:56",
+		Hostname:   "node-01",
+	}
+}
+
+type recordingDNSProvider struct {
+	ensureCalls []dnsprovider.Record
+	deleteCalls []string
+}
+
+func (r *recordingDNSProvider) EnsureRecord(_ context.Context, record dnsprovider.Record) error {
+	r.ensureCalls = append(r.ensureCalls, record)
+	return nil
+}
+
+func (r *recordingDNSProvider) DeleteRecord(_ context.Context, zone, hostname string) error {
+	r.deleteCalls = append(r.deleteCalls, zone+"/"+hostname)
+	return nil
 }

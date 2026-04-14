@@ -233,6 +233,7 @@ func (s *Service) executeInventoryImport(ctx context.Context, item integrationjo
 				LifecycleState: machine.StateDiscovered,
 				PowerState:     machine.PowerStateUnknown,
 				Labels:         cloneMap(record.Labels),
+				Interfaces:     append([]machine.Interface(nil), record.Interfaces...),
 				CreatedAt:      now,
 				UpdatedAt:      now,
 			}
@@ -261,6 +262,9 @@ func (s *Service) executeInventoryImport(ctx context.Context, item integrationjo
 		}
 		if len(record.Labels) > 0 {
 			match.Labels = cloneMap(record.Labels)
+		}
+		if record.Interfaces != nil {
+			match.Interfaces = append([]machine.Interface(nil), record.Interfaces...)
 		}
 		match.UpdatedAt = time.Now().UTC()
 		if err := s.repo.UpdateMachine(ctx, *match); err != nil {
