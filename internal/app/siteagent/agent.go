@@ -13,6 +13,7 @@ import (
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
 	"github.com/opencenter/openCenter-sprout/internal/core/syncjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
+	"github.com/opencenter/openCenter-sprout/internal/modules/artifacts"
 	"github.com/opencenter/openCenter-sprout/internal/modules/netboot"
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
 	dhcpprovider "github.com/opencenter/openCenter-sprout/internal/providers/dhcp"
@@ -49,6 +50,7 @@ type AgentConfig struct {
 	SiteSlug     string
 	Subject      string
 	HTTPAddr     string
+	ArtifactDir  string
 	Registration string
 }
 
@@ -63,12 +65,14 @@ type Handlers struct {
 	NetbootURL     string
 	MetadataURL    string
 	HTTPClient     *http.Client
+	SyncerConfig   *artifacts.SyncerConfig
 }
 
 type Agent struct {
 	cfg            AgentConfig
 	bus            bus
 	netboot        netboot.Service
+	syncer         *artifacts.Syncer
 	handlers       Handlers
 	providerHealth []providerhealth.Report
 	mu             sync.RWMutex
@@ -80,6 +84,19 @@ func New(cfg AgentConfig, bus bus, handlers Handlers) *Agent {
 	if len(reports) == 0 {
 		reports = collectProviderHealth(handlers)
 	}
+	syncerCfg := artifacts.SyncerConfig{
+		ArtifactDir: cfg.ArtifactDir,
+		HTTPClient:  handlers.HTTPClient,
+	}
+	if handlers.SyncerConfig != nil {
+		syncerCfg = *handlers.SyncerConfig
+		if syncerCfg.ArtifactDir == "" {
+			syncerCfg.ArtifactDir = cfg.ArtifactDir
+		}
+		if syncerCfg.HTTPClient == nil {
+			syncerCfg.HTTPClient = handlers.HTTPClient
+		}
+	}
 	return &Agent{
 		cfg: cfg,
 		bus: bus,
@@ -87,6 +104,7 @@ func New(cfg AgentConfig, bus bus, handlers Handlers) *Agent {
 			BootBaseURL:     handlers.NetbootURL,
 			MetadataBaseURL: handlers.MetadataURL,
 		}),
+		syncer:         artifacts.NewSyncer(syncerCfg),
 		handlers:       handlers,
 		providerHealth: reports,
 		cache:          map[string]messaging.Assignment{},
@@ -401,7 +419,7 @@ func (a *Agent) Handler() http.Handler {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte(script))
 	})
-	mux.HandleFunc("GET /machines/{machineID}/autoinstall", func(w http.ResponseWriter, r *http.Request) {
+	serveBootDoc := func(w http.ResponseWriter, r *http.Request) {
 		assignment, ok := a.assignment(r.PathValue("machineID"))
 		if !ok {
 			http.Error(w, "machine not cached", http.StatusNotFound)
@@ -412,9 +430,40 @@ func (a *Agent) Handler() http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("Content-Type", "text/yaml")
+		if assignment.Image != nil && assignment.Image.OSFamily == "fedora" {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		} else {
+			w.Header().Set("Content-Type", "text/yaml")
+		}
 		_, _ = w.Write([]byte(document))
+	}
+	mux.HandleFunc("GET /machines/{machineID}/autoinstall", serveBootDoc)
+	mux.HandleFunc("GET /machines/{machineID}/autoinstall/user-data", serveBootDoc)
+	mux.HandleFunc("GET /machines/{machineID}/autoinstall/meta-data", func(w http.ResponseWriter, r *http.Request) {
+		assignment, ok := a.assignment(r.PathValue("machineID"))
+		if !ok {
+			http.Error(w, "machine not cached", http.StatusNotFound)
+			return
+		}
+		doc, err := a.netboot.RenderMetaData(assignment.Machine)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/yaml")
+		_, _ = w.Write([]byte(doc))
 	})
+	mux.HandleFunc("GET /machines/{machineID}/autoinstall/vendor-data", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := a.assignment(r.PathValue("machineID")); !ok {
+			http.Error(w, "machine not cached", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/yaml")
+		_, _ = w.Write([]byte("#cloud-config\n{}\n"))
+	})
+	if dir := strings.TrimSpace(a.cfg.ArtifactDir); dir != "" {
+		mux.Handle("GET /artifacts/", http.StripPrefix("/artifacts/", http.FileServer(http.Dir(dir))))
+	}
 	return mux
 }
 
@@ -463,11 +512,37 @@ func (a *Agent) fail(ctx context.Context, assignment messaging.Assignment, err e
 	})
 }
 
+func normalizeMAC(value string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(value)) {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func (a *Agent) assignment(machineID string) (messaging.Assignment, bool) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	item, ok := a.cache[machineID]
-	return item, ok
+	if item, ok := a.cache[machineID]; ok {
+		return item, true
+	}
+	targetMAC := normalizeMAC(machineID)
+	if len(targetMAC) != 12 {
+		return messaging.Assignment{}, false
+	}
+	for _, item := range a.cache {
+		if item.Provisioning != nil && normalizeMAC(item.Provisioning.MACAddress) == targetMAC {
+			return item, true
+		}
+		for _, iface := range item.Machine.Interfaces {
+			if normalizeMAC(iface.MACAddress) == targetMAC {
+				return item, true
+			}
+		}
+	}
+	return messaging.Assignment{}, false
 }
 
 func decodeAssignment(payload []byte) (messaging.Assignment, error) {
@@ -496,7 +571,21 @@ func decodeArtifactSyncRequest(payload []byte) (messaging.ArtifactSyncRequest, e
 
 func (a *Agent) renderIPXE(assignment messaging.Assignment) (string, error) {
 	if assignment.Image != nil && assignment.Artifact != nil {
-		return a.netboot.RenderIPXEForProvisioning(assignment.Machine, *assignment.Image, *assignment.Artifact)
+		img := *assignment.Image
+		if a.syncer != nil && strings.TrimSpace(a.cfg.ArtifactDir) != "" {
+			if manifest, err := a.syncer.ReadManifest(*assignment.Artifact); err == nil {
+				if img.OSFamily == "" {
+					img.OSFamily = manifest.OSFamily
+				}
+				if img.KernelArgs == "" {
+					img.KernelArgs = manifest.RecommendedCmdline
+				}
+				if img.Stage2Path == "" {
+					img.Stage2Path = manifest.Stage2Path
+				}
+			}
+		}
+		return a.netboot.RenderIPXEForProvisioning(assignment.Machine, img, *assignment.Artifact)
 	}
 	return a.netboot.RenderIPXE(assignment.Machine, assignment.Input["imageRef"])
 }
@@ -562,12 +651,46 @@ func (a *Agent) handleArtifactSync(ctx context.Context, request messaging.Artifa
 	}); err != nil {
 		return err
 	}
+
+	if request.Artifact == nil || request.Artifact.Upstream == nil {
+		return a.publishArtifactSyncStatus(ctx, messaging.ArtifactSyncStatus{
+			JobID:         request.JobID,
+			SiteID:        request.SiteID,
+			AgentID:       a.cfg.AgentID,
+			Status:        syncjob.StatusSucceeded,
+			ResultSummary: "artifact sync completed",
+		})
+	}
+
+	manifest, err := a.syncer.Sync(ctx, *request.Artifact, request.Mode, func(summary string) {
+		_ = a.publishArtifactSyncStatus(ctx, messaging.ArtifactSyncStatus{
+			JobID:         request.JobID,
+			SiteID:        request.SiteID,
+			AgentID:       a.cfg.AgentID,
+			Status:        syncjob.StatusRunning,
+			ResultSummary: summary,
+		})
+	})
+	if err != nil {
+		return a.publishArtifactSyncStatus(ctx, messaging.ArtifactSyncStatus{
+			JobID:         request.JobID,
+			SiteID:        request.SiteID,
+			AgentID:       a.cfg.AgentID,
+			Status:        syncjob.StatusFailed,
+			ResultSummary: err.Error(),
+		})
+	}
+
+	summary := fmt.Sprintf("synced %s %s (%s): %s, %s", manifest.OSFamily, manifest.Version, manifest.Architecture, manifest.KernelPath, manifest.InitrdPath)
+	if manifest.Stage2Path != "" {
+		summary += ", " + manifest.Stage2Path
+	}
 	return a.publishArtifactSyncStatus(ctx, messaging.ArtifactSyncStatus{
 		JobID:         request.JobID,
 		SiteID:        request.SiteID,
 		AgentID:       a.cfg.AgentID,
 		Status:        syncjob.StatusSucceeded,
-		ResultSummary: "artifact sync completed",
+		ResultSummary: summary,
 	})
 }
 

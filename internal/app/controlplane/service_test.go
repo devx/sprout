@@ -11,6 +11,7 @@ import (
 	corenetwork "github.com/opencenter/openCenter-sprout/internal/core/network"
 	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
+	"github.com/opencenter/openCenter-sprout/internal/core/syncjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
@@ -1431,4 +1432,85 @@ func (r *recordingDNSProvider) EnsureRecord(_ context.Context, record dnsprovide
 func (r *recordingDNSProvider) DeleteRecord(_ context.Context, zone, hostname string) error {
 	r.deleteCalls = append(r.deleteCalls, zone+"/"+hostname)
 	return nil
+}
+
+func TestCreateSyncJobEmbedsUpstreamArtifactSpec(t *testing.T) {
+	ctx := context.Background()
+	memStore := store.NewMemory()
+	svc := NewService(memStore, Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-admins":    auth.RoleAdmin,
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+
+	siteRecord, err := svc.CreateSite(ctx, Actor{Subject: "admin-1", Role: auth.RoleAdmin}, CreateSiteInput{
+		Name: "Lab A",
+		Slug: "lab-a",
+	})
+	if err != nil {
+		t.Fatalf("create site: %v", err)
+	}
+	if _, err := svc.RegisterAgent(ctx, "sprout-registration-token", RegisterAgentInput{
+		SiteID:       siteRecord.ID,
+		AgentName:    "agent-a",
+		Version:      "0.1.0",
+		Capabilities: []string{"artifact-sync"},
+	}, "sprout-registration-token"); err != nil {
+		t.Fatalf("register agent: %v", err)
+	}
+
+	if _, err := svc.CreateArtifact(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateArtifactInput{
+		Ref:     "talos-1.9.5",
+		Name:    "Talos 1.9.5",
+		Backend: provisioning.ArtifactBackendFilesystem,
+		BaseURL: "http://localhost:8081/artifacts",
+		Prefix:  "talos/v1.9.5/x86_64",
+		Upstream: &provisioning.UpstreamSpec{
+			OSFamily:     provisioning.OSFamilyTalos,
+			Version:      "v1.9.5",
+			Architecture: "amd64",
+		},
+	}); err != nil {
+		t.Fatalf("create upstream artifact: %v", err)
+	}
+
+	if _, err := svc.CreateImage(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateImageInput{
+		Ref:          "talos-v1.9.5-x86_64",
+		Name:         "Talos v1.9.5",
+		Architecture: "x86_64",
+		OSFamily:     provisioning.OSFamilyTalos,
+		ArtifactRef:  "talos-1.9.5",
+		KernelPath:   "vmlinuz",
+		InitrdPath:   "initramfs.xz",
+	}); err != nil {
+		t.Fatalf("create talos image: %v", err)
+	}
+
+	job, err := svc.CreateSyncJob(ctx, Actor{Subject: "operator-1", Role: auth.RoleOperator}, CreateSyncJobInput{
+		SiteID:      siteRecord.ID,
+		ArtifactRef: "talos-1.9.5",
+		Mode:        syncjob.ModePreseed,
+	})
+	if err != nil {
+		t.Fatalf("create sync job: %v", err)
+	}
+	if job.ArtifactRef != "talos-1.9.5" {
+		t.Fatalf("unexpected sync job: %+v", job)
+	}
+
+	outboxItems, err := memStore.PendingOutbox(ctx)
+	if err != nil || len(outboxItems) != 1 {
+		t.Fatalf("expected 1 outbox item, got %d err=%v", len(outboxItems), err)
+	}
+	env, err := messaging.DecodeEnvelope[messaging.ArtifactSyncRequest](outboxItems[0].Payload)
+	if err != nil {
+		t.Fatalf("decode sync request: %v", err)
+	}
+	if env.Payload.Artifact == nil || env.Payload.Artifact.Upstream == nil {
+		t.Fatalf("expected embedded upstream artifact in sync request, got %+v", env.Payload)
+	}
+	if env.Payload.Artifact.Upstream.Architecture != "x86_64" {
+		t.Fatalf("expected normalized architecture x86_64, got %q", env.Payload.Artifact.Upstream.Architecture)
+	}
 }

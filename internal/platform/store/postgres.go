@@ -325,16 +325,20 @@ func (p *Postgres) ListDiscoveries(ctx context.Context, siteID string) ([]discov
 }
 
 func (p *Postgres) CreateArtifact(ctx context.Context, item provisioning.Artifact) error {
-	_, err := p.pool.Exec(ctx, `
-		INSERT INTO artifacts(id, ref, name, backend, base_url, bucket, prefix, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`, item.ID, item.Ref, item.Name, item.Backend, item.BaseURL, emptyString(item.Bucket), emptyString(item.Prefix), item.CreatedAt, item.UpdatedAt)
+	upstream, err := marshalJSON(item.Upstream)
+	if err != nil {
+		return err
+	}
+	_, err = p.pool.Exec(ctx, `
+		INSERT INTO artifacts(id, ref, name, backend, base_url, bucket, prefix, upstream, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	`, item.ID, item.Ref, item.Name, item.Backend, item.BaseURL, emptyString(item.Bucket), emptyString(item.Prefix), nullableJSON(item.Upstream, upstream), item.CreatedAt, item.UpdatedAt)
 	return err
 }
 
 func (p *Postgres) GetArtifactByRef(ctx context.Context, ref string) (provisioning.Artifact, error) {
 	row := p.pool.QueryRow(ctx, `
-		SELECT id, ref, name, backend, base_url, bucket, prefix, created_at, updated_at
+		SELECT id, ref, name, backend, base_url, bucket, prefix, upstream, created_at, updated_at
 		FROM artifacts WHERE ref = $1
 	`, ref)
 	return scanArtifact(row)
@@ -342,7 +346,7 @@ func (p *Postgres) GetArtifactByRef(ctx context.Context, ref string) (provisioni
 
 func (p *Postgres) GetArtifact(ctx context.Context, id string) (provisioning.Artifact, error) {
 	row := p.pool.QueryRow(ctx, `
-		SELECT id, ref, name, backend, base_url, bucket, prefix, created_at, updated_at
+		SELECT id, ref, name, backend, base_url, bucket, prefix, upstream, created_at, updated_at
 		FROM artifacts WHERE id = $1
 	`, id)
 	return scanArtifact(row)
@@ -350,7 +354,7 @@ func (p *Postgres) GetArtifact(ctx context.Context, id string) (provisioning.Art
 
 func (p *Postgres) ListArtifacts(ctx context.Context) ([]provisioning.Artifact, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, ref, name, backend, base_url, bucket, prefix, created_at, updated_at
+		SELECT id, ref, name, backend, base_url, bucket, prefix, upstream, created_at, updated_at
 		FROM artifacts ORDER BY ref
 	`)
 	if err != nil {
@@ -370,15 +374,15 @@ func (p *Postgres) ListArtifacts(ctx context.Context) ([]provisioning.Artifact, 
 
 func (p *Postgres) CreateImage(ctx context.Context, item provisioning.Image) error {
 	_, err := p.pool.Exec(ctx, `
-		INSERT INTO images(id, ref, name, architecture, artifact_ref, kernel_path, initrd_path, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`, item.ID, item.Ref, item.Name, item.Architecture, item.ArtifactRef, item.KernelPath, item.InitrdPath, item.CreatedAt, item.UpdatedAt)
+		INSERT INTO images(id, ref, name, architecture, os_family, artifact_ref, kernel_path, initrd_path, stage2_path, kernel_args, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	`, item.ID, item.Ref, item.Name, item.Architecture, emptyString(string(item.OSFamily)), item.ArtifactRef, item.KernelPath, item.InitrdPath, emptyString(item.Stage2Path), emptyString(item.KernelArgs), item.CreatedAt, item.UpdatedAt)
 	return err
 }
 
 func (p *Postgres) GetImageByRef(ctx context.Context, ref string) (provisioning.Image, error) {
 	row := p.pool.QueryRow(ctx, `
-		SELECT id, ref, name, architecture, artifact_ref, kernel_path, initrd_path, created_at, updated_at
+		SELECT id, ref, name, architecture, os_family, artifact_ref, kernel_path, initrd_path, stage2_path, kernel_args, created_at, updated_at
 		FROM images WHERE ref = $1
 	`, ref)
 	return scanImage(row)
@@ -386,7 +390,7 @@ func (p *Postgres) GetImageByRef(ctx context.Context, ref string) (provisioning.
 
 func (p *Postgres) GetImage(ctx context.Context, id string) (provisioning.Image, error) {
 	row := p.pool.QueryRow(ctx, `
-		SELECT id, ref, name, architecture, artifact_ref, kernel_path, initrd_path, created_at, updated_at
+		SELECT id, ref, name, architecture, os_family, artifact_ref, kernel_path, initrd_path, stage2_path, kernel_args, created_at, updated_at
 		FROM images WHERE id = $1
 	`, id)
 	return scanImage(row)
@@ -394,7 +398,7 @@ func (p *Postgres) GetImage(ctx context.Context, id string) (provisioning.Image,
 
 func (p *Postgres) ListImages(ctx context.Context) ([]provisioning.Image, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, ref, name, architecture, artifact_ref, kernel_path, initrd_path, created_at, updated_at
+		SELECT id, ref, name, architecture, os_family, artifact_ref, kernel_path, initrd_path, stage2_path, kernel_args, created_at, updated_at
 		FROM images ORDER BY ref
 	`)
 	if err != nil {
@@ -725,7 +729,8 @@ func scanArtifact(row scanner) (provisioning.Artifact, error) {
 	var item provisioning.Artifact
 	var bucket *string
 	var prefix *string
-	if err := row.Scan(&item.ID, &item.Ref, &item.Name, &item.Backend, &item.BaseURL, &bucket, &prefix, &item.CreatedAt, &item.UpdatedAt); err != nil {
+	var upstream []byte
+	if err := row.Scan(&item.ID, &item.Ref, &item.Name, &item.Backend, &item.BaseURL, &bucket, &prefix, &upstream, &item.CreatedAt, &item.UpdatedAt); err != nil {
 		return provisioning.Artifact{}, err
 	}
 	if bucket != nil {
@@ -734,13 +739,32 @@ func scanArtifact(row scanner) (provisioning.Artifact, error) {
 	if prefix != nil {
 		item.Prefix = *prefix
 	}
+	if len(upstream) > 0 {
+		var parsed provisioning.UpstreamSpec
+		if err := unmarshalJSON(upstream, &parsed); err != nil {
+			return provisioning.Artifact{}, err
+		}
+		item.Upstream = &parsed
+	}
 	return item, nil
 }
 
 func scanImage(row scanner) (provisioning.Image, error) {
 	var item provisioning.Image
-	if err := row.Scan(&item.ID, &item.Ref, &item.Name, &item.Architecture, &item.ArtifactRef, &item.KernelPath, &item.InitrdPath, &item.CreatedAt, &item.UpdatedAt); err != nil {
+	var osFamily *string
+	var stage2Path *string
+	var kernelArgs *string
+	if err := row.Scan(&item.ID, &item.Ref, &item.Name, &item.Architecture, &osFamily, &item.ArtifactRef, &item.KernelPath, &item.InitrdPath, &stage2Path, &kernelArgs, &item.CreatedAt, &item.UpdatedAt); err != nil {
 		return provisioning.Image{}, err
+	}
+	if osFamily != nil {
+		item.OSFamily = provisioning.OSFamily(*osFamily)
+	}
+	if stage2Path != nil {
+		item.Stage2Path = *stage2Path
+	}
+	if kernelArgs != nil {
+		item.KernelArgs = *kernelArgs
 	}
 	return item, nil
 }

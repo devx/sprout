@@ -73,11 +73,12 @@ type DiscoveryReport struct {
 }
 
 type ArtifactSyncRequest struct {
-	JobID       string       `json:"jobId"`
-	SiteID      string       `json:"siteId"`
-	AgentID     string       `json:"agentId"`
-	ArtifactRef string       `json:"artifactRef"`
-	Mode        syncjob.Mode `json:"mode"`
+	JobID       string                 `json:"jobId"`
+	SiteID      string                 `json:"siteId"`
+	AgentID     string                 `json:"agentId"`
+	ArtifactRef string                 `json:"artifactRef"`
+	Mode        syncjob.Mode           `json:"mode"`
+	Artifact    *provisioning.Artifact `json:"artifact,omitempty"`
 }
 
 type ArtifactSyncStatus struct {

@@ -83,6 +83,7 @@ func main() {
 		SiteSlug:     agentRecord.SiteSlug,
 		Subject:      agentRecord.Subject,
 		HTTPAddr:     cfg.AgentHTTPAddr,
+		ArtifactDir:  cfg.ArtifactDir,
 		Registration: cfg.AgentRegistrationToken,
 	}, bus, siteagent.Handlers{
 		PowerCycler:    envBMCExecutor{resolver: credentialResolver, httpClient: httpClient},

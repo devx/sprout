@@ -25,6 +25,7 @@ import (
 	"github.com/opencenter/openCenter-sprout/internal/core/site"
 	"github.com/opencenter/openCenter-sprout/internal/core/syncjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
+	"github.com/opencenter/openCenter-sprout/internal/modules/artifacts"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
 	"github.com/opencenter/openCenter-sprout/internal/platform/store"
@@ -113,6 +114,7 @@ type Config struct {
 	Network            networkprovider.Provider
 	IPAM               ipamprovider.Provider
 	ProvisioningDomain string
+	TalosFactoryURL    string
 }
 
 type Service struct {
@@ -122,6 +124,7 @@ type Service struct {
 	dns                dnsprovider.Provider
 	network            networkprovider.Provider
 	ipam               ipamprovider.Provider
+	talosFactory       *artifacts.TalosFactoryClient
 	provisioningDomain string
 }
 
@@ -184,21 +187,25 @@ type CreateNetworkInput struct {
 }
 
 type CreateArtifactInput struct {
-	Ref     string
-	Name    string
-	Backend provisioning.ArtifactBackend
-	BaseURL string
-	Bucket  string
-	Prefix  string
+	Ref      string
+	Name     string
+	Backend  provisioning.ArtifactBackend
+	BaseURL  string
+	Bucket   string
+	Prefix   string
+	Upstream *provisioning.UpstreamSpec
 }
 
 type CreateImageInput struct {
 	Ref          string
 	Name         string
 	Architecture string
+	OSFamily     provisioning.OSFamily
 	ArtifactRef  string
 	KernelPath   string
 	InitrdPath   string
+	Stage2Path   string
+	KernelArgs   string
 }
 
 type CreateProfileInput struct {
@@ -468,6 +475,22 @@ func (s *Service) CreateArtifact(ctx context.Context, actor Actor, input CreateA
 	if !auth.Allowed(actor.Role, auth.PermissionWrite) {
 		return provisioning.Artifact{}, ErrForbidden
 	}
+	var upstreamCopy *provisioning.UpstreamSpec
+	if input.Upstream != nil {
+		if err := artifacts.ValidateUpstreamSpec(input.Upstream); err != nil {
+			return provisioning.Artifact{}, err
+		}
+		copied := *input.Upstream
+		copied.OSFamily = provisioning.OSFamily(strings.ToLower(strings.TrimSpace(string(copied.OSFamily))))
+		if copied.Architecture != "" {
+			arch, err := artifacts.NormalizeArch(copied.Architecture)
+			if err != nil {
+				return provisioning.Artifact{}, err
+			}
+			copied.Architecture = arch
+		}
+		upstreamCopy = &copied
+	}
 	now := time.Now().UTC()
 	item := provisioning.Artifact{
 		ID:        uuid.NewString(),
@@ -477,6 +500,7 @@ func (s *Service) CreateArtifact(ctx context.Context, actor Actor, input CreateA
 		BaseURL:   input.BaseURL,
 		Bucket:    input.Bucket,
 		Prefix:    input.Prefix,
+		Upstream:  upstreamCopy,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -501,9 +525,47 @@ func (s *Service) GetArtifact(ctx context.Context, actor Actor, artifactID strin
 	return s.repo.GetArtifact(ctx, artifactID)
 }
 
+func (s *Service) ListImagePresets(_ context.Context, actor Actor, osFamily string) ([]provisioning.ImagePreset, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return nil, ErrForbidden
+	}
+	if strings.TrimSpace(osFamily) != "" {
+		if err := artifacts.ValidateOSFamily(provisioning.OSFamily(osFamily)); err != nil {
+			return nil, err
+		}
+	}
+	return artifacts.Presets(provisioning.OSFamily(osFamily)), nil
+}
+
+func (s *Service) ListTalosVersions(ctx context.Context, actor Actor) ([]string, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return nil, ErrForbidden
+	}
+	return s.talosFactoryClient().Versions(ctx)
+}
+
+func (s *Service) ListTalosExtensions(ctx context.Context, actor Actor, version string) ([]artifacts.TalosExtension, error) {
+	if !auth.Allowed(actor.Role, auth.PermissionRead) {
+		return nil, ErrForbidden
+	}
+	return s.talosFactoryClient().OfficialExtensions(ctx, version)
+}
+
+func (s *Service) talosFactoryClient() *artifacts.TalosFactoryClient {
+	if s.talosFactory != nil {
+		return s.talosFactory
+	}
+	return artifacts.NewTalosFactoryClient(s.cfg.TalosFactoryURL, s.cfg.HTTPClient)
+}
+
 func (s *Service) CreateImage(ctx context.Context, actor Actor, input CreateImageInput) (provisioning.Image, error) {
 	if !auth.Allowed(actor.Role, auth.PermissionWrite) {
 		return provisioning.Image{}, ErrForbidden
+	}
+	if strings.TrimSpace(string(input.OSFamily)) != "" {
+		if err := artifacts.ValidateOSFamily(input.OSFamily); err != nil {
+			return provisioning.Image{}, err
+		}
 	}
 	if _, err := s.repo.GetArtifactByRef(ctx, input.ArtifactRef); err != nil {
 		return provisioning.Image{}, fmt.Errorf("get artifact by ref: %w", err)
@@ -514,9 +576,12 @@ func (s *Service) CreateImage(ctx context.Context, actor Actor, input CreateImag
 		Ref:          input.Ref,
 		Name:         input.Name,
 		Architecture: input.Architecture,
+		OSFamily:     provisioning.OSFamily(strings.ToLower(strings.TrimSpace(string(input.OSFamily)))),
 		ArtifactRef:  input.ArtifactRef,
 		KernelPath:   input.KernelPath,
 		InitrdPath:   input.InitrdPath,
+		Stage2Path:   input.Stage2Path,
+		KernelArgs:   input.KernelArgs,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}

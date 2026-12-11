@@ -9,5 +9,5 @@ type Health struct {
 	ActiveAgents       int       `json:"activeAgents"`
 	StaleAgents        int       `json:"staleAgents"`
 	PendingDiscoveries int       `json:"pendingDiscoveries"`
-	LastHeartbeatAt    time.Time `json:"lastHeartbeatAt,omitempty"`
+	LastHeartbeatAt    time.Time `json:"lastHeartbeatAt,omitzero"`
 }

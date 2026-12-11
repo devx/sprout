@@ -10,6 +10,7 @@ type Config struct {
 	LogLevel                string
 	HTTPAddr                string
 	AgentHTTPAddr           string
+	ArtifactDir             string
 	PostgresURL             string
 	PostgresAutoMigrate     bool
 	NATSURL                 string
@@ -59,6 +60,7 @@ func Load() Config {
 		LogLevel:                env("SPROUT_LOG_LEVEL", "info"),
 		HTTPAddr:                env("SPROUT_HTTP_ADDR", ":8080"),
 		AgentHTTPAddr:           env("SPROUT_AGENT_HTTP_ADDR", ":8081"),
+		ArtifactDir:             env("SPROUT_ARTIFACT_DIR", ""),
 		PostgresURL:             env("SPROUT_POSTGRES_URL", "postgres://sprout:sprout@localhost:5432/sprout?sslmode=disable"),
 		PostgresAutoMigrate:     env("SPROUT_POSTGRES_AUTO_MIGRATE", "true") == "true",
 		NATSURL:                 env("SPROUT_NATS_URL", "nats://localhost:4222"),
@@ -105,7 +107,12 @@ func Load() Config {
 
 func env(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {
-		return value
+		if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+			value = value[1 : len(value)-1]
+		}
+		if value != "" {
+			return value
+		}
 	}
 	return fallback
 }

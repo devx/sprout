@@ -41,3 +41,14 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatalf("unexpected provisioning domain %q", cfg.ProvisioningDomain)
 	}
 }
+
+func TestLoadStripsMatchingOuterQuotes(t *testing.T) {
+	t.Setenv("SPROUT_DNS_PROVIDER", `"builtin"`)
+	t.Setenv("SPROUT_DHCP_PROVIDER", `"builtin"`)
+
+	cfg := Load()
+
+	if cfg.DNSProvider != "builtin" || cfg.DHCPProvider != "builtin" {
+		t.Fatalf("expected outer quotes stripped, got dns=%q dhcp=%q", cfg.DNSProvider, cfg.DHCPProvider)
+	}
+}

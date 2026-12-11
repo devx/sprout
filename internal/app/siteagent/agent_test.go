@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/opencenter/openCenter-sprout/internal/app/controlplane"
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
 	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
+	"github.com/opencenter/openCenter-sprout/internal/core/syncjob"
 	"github.com/opencenter/openCenter-sprout/internal/core/workflow"
+	"github.com/opencenter/openCenter-sprout/internal/modules/artifacts"
 	"github.com/opencenter/openCenter-sprout/internal/platform/auth"
 	"github.com/opencenter/openCenter-sprout/internal/platform/messaging"
 	"github.com/opencenter/openCenter-sprout/internal/platform/outbox"
@@ -557,4 +562,231 @@ func (b *recordingBus) Publish(_ context.Context, subject string, payload []byte
 
 func (b *recordingBus) Subscribe(string, messaging.Handler) error {
 	return nil
+}
+
+func TestBootHandlersSupportMACLookupAndArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	kernelPath := filepath.Join(dir, "ubuntu", "vmlinuz")
+	if err := os.MkdirAll(filepath.Dir(kernelPath), 0o755); err != nil {
+		t.Fatalf("mkdir artifact dir: %v", err)
+	}
+	if err := os.WriteFile(kernelPath, []byte("kernel-bytes"), 0o644); err != nil {
+		t.Fatalf("write artifact: %v", err)
+	}
+
+	agent := New(AgentConfig{
+		AgentID:     "agent-1",
+		SiteID:      "site-1",
+		SiteSlug:    "lab-a",
+		ArtifactDir: dir,
+	}, &recordingBus{}, Handlers{
+		DHCP:        dhcpprovider.NewBuiltin("br0.200", "10.16.20.10:67", nil),
+		DNS:         dnsprovider.NewBuiltin("10.16.20.10:53", nil),
+		TaskRunner:  stubTaskRunner{},
+		NetbootURL:  "http://10.16.20.10:8081",
+		MetadataURL: "http://10.16.20.10:8081",
+	})
+	agent.cache["machine-uuid-1"] = messaging.Assignment{
+		WorkflowID: "wf-1",
+		MachineID:  "machine-uuid-1",
+		SiteID:     "site-1",
+		Type:       workflow.TypeProvision,
+		Machine: machine.Machine{
+			ID:       "machine-uuid-1",
+			Hostname: "node-01",
+			Interfaces: []machine.Interface{
+				{Name: "eth0", MACAddress: "52:54:00:12:34:56", PXEEnabled: true},
+			},
+		},
+		Input: map[string]string{"imageRef": "ubuntu-24.04"},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/machines/52-54-00-12-34-56/ipxe", nil)
+	resp := httptest.NewRecorder()
+	agent.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for MAC ipxe lookup, got %d (%s)", resp.Code, resp.Body.String())
+	}
+	if !strings.Contains(resp.Body.String(), "http://10.16.20.10:8081/machines/machine-uuid-1/autoinstall/") {
+		t.Fatalf("expected autoinstall metadata URL in response, got %s", resp.Body.String())
+	}
+
+	artReq := httptest.NewRequest(http.MethodGet, "/artifacts/ubuntu/vmlinuz", nil)
+	artResp := httptest.NewRecorder()
+	agent.Handler().ServeHTTP(artResp, artReq)
+	if artResp.Code != http.StatusOK || artResp.Body.String() != "kernel-bytes" {
+		t.Fatalf("expected 200 kernel-bytes, got %d %q", artResp.Code, artResp.Body.String())
+	}
+}
+
+func TestHandleArtifactSyncDownloadsArtifactsAndPopulatesNixOSBootCmdline(t *testing.T) {
+	kernel := []byte("nixos-bzimage-bytes")
+	initrd := []byte("nixos-initrd-bytes")
+	ipxe := []byte("#!ipxe\nkernel bzImage init=/nix/store/xyz987-nixos-system/init initrd=initrd loglevel=4\ninitrd initrd\nboot\n")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/nixos-unstable/bzImage-x86_64-linux":
+			_, _ = w.Write(kernel)
+		case "/nixos-unstable/initrd-x86_64-linux":
+			_, _ = w.Write(initrd)
+		case "/nixos-unstable/netboot-x86_64-linux.ipxe":
+			_, _ = w.Write(ipxe)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	bus := &recordingBus{}
+	agent := New(AgentConfig{
+		AgentID:     "agent-1",
+		SiteID:      "site-1",
+		SiteSlug:    "lab-a",
+		ArtifactDir: dir,
+	}, bus, Handlers{
+		DHCP:        dhcpprovider.NewBuiltin("br0.200", "10.16.20.10:67", nil),
+		DNS:         dnsprovider.NewBuiltin("10.16.20.10:53", nil),
+		TaskRunner:  stubTaskRunner{},
+		NetbootURL:  "http://10.16.20.10:8081",
+		MetadataURL: "http://10.16.20.10:8081",
+		SyncerConfig: &artifacts.SyncerConfig{
+			NixOSReleasesBaseURL: upstream.URL,
+		},
+	})
+
+	artifact := provisioning.Artifact{
+		ID:      "art-1",
+		Ref:     "nixos-cache",
+		Name:    "NixOS Cache",
+		Backend: provisioning.ArtifactBackendFilesystem,
+		BaseURL: "http://10.16.20.10:8081/artifacts",
+		Prefix:  "nixos/nixos-unstable/x86_64",
+		Upstream: &provisioning.UpstreamSpec{
+			OSFamily:     provisioning.OSFamilyNixOS,
+			Version:      "nixos-unstable",
+			Architecture: "x86_64",
+		},
+	}
+
+	if err := agent.handleArtifactSync(context.Background(), messaging.ArtifactSyncRequest{
+		JobID:       "job-1",
+		SiteID:      "site-1",
+		AgentID:     "agent-1",
+		ArtifactRef: artifact.Ref,
+		Mode:        syncjob.ModePreseed,
+		Artifact:    &artifact,
+	}); err != nil {
+		t.Fatalf("handle artifact sync: %v", err)
+	}
+
+	lastMsg := bus.messages[len(bus.messages)-1]
+	env, err := messaging.DecodeEnvelope[messaging.ArtifactSyncStatus](lastMsg.payload)
+	if err != nil {
+		t.Fatalf("decode sync status: %v", err)
+	}
+	if env.Payload.Status != syncjob.StatusSucceeded {
+		t.Fatalf("expected succeeded status, got %+v", env.Payload)
+	}
+
+	// Verify file server serves synced kernel.
+	artReq := httptest.NewRequest(http.MethodGet, "/artifacts/nixos/nixos-unstable/x86_64/bzImage", nil)
+	artResp := httptest.NewRecorder()
+	agent.Handler().ServeHTTP(artResp, artReq)
+	if artResp.Code != http.StatusOK || artResp.Body.String() != string(kernel) {
+		t.Fatalf("expected synced bzImage served over HTTP, got %d %q", artResp.Code, artResp.Body.String())
+	}
+
+	// Verify iPXE rendering pulls init=/nix/store/.../init from manifest.json.
+	agent.cache["machine-nix"] = messaging.Assignment{
+		MachineID: "machine-nix",
+		Machine:   machine.Machine{ID: "machine-nix", Hostname: "nix-01"},
+		Artifact:  &artifact,
+		Image: &provisioning.Image{
+			Ref:        "nixos-unstable",
+			OSFamily:   provisioning.OSFamilyNixOS,
+			KernelPath: "bzImage",
+			InitrdPath: "initrd",
+		},
+	}
+	ipxeReq := httptest.NewRequest(http.MethodGet, "/machines/machine-nix/ipxe", nil)
+	ipxeResp := httptest.NewRecorder()
+	agent.Handler().ServeHTTP(ipxeResp, ipxeReq)
+	if ipxeResp.Code != http.StatusOK || !strings.Contains(ipxeResp.Body.String(), "init=/nix/store/xyz987-nixos-system/init") {
+		t.Fatalf("expected nixos init arg from manifest in ipxe response, got %d %s", ipxeResp.Code, ipxeResp.Body.String())
+	}
+
+	// Verify failure status is emitted when upstream fails.
+	badArtifact := artifact
+	badArtifact.Prefix = "talos/missing"
+	badArtifact.Upstream = &provisioning.UpstreamSpec{
+		OSFamily: provisioning.OSFamilyTalos,
+		Version:  "v0.0.0",
+		BaseURL:  upstream.URL,
+	}
+	if err := agent.handleArtifactSync(context.Background(), messaging.ArtifactSyncRequest{
+		JobID:       "job-2",
+		SiteID:      "site-1",
+		AgentID:     "agent-1",
+		ArtifactRef: badArtifact.Ref,
+		Mode:        syncjob.ModePreseed,
+		Artifact:    &badArtifact,
+	}); err != nil {
+		t.Fatalf("handle failed artifact sync: %v", err)
+	}
+	failMsg := bus.messages[len(bus.messages)-1]
+	failEnv, err := messaging.DecodeEnvelope[messaging.ArtifactSyncStatus](failMsg.payload)
+	if err != nil {
+		t.Fatalf("decode failed sync status: %v", err)
+	}
+	if failEnv.Payload.Status != syncjob.StatusFailed {
+		t.Fatalf("expected failed status, got %+v", failEnv.Payload)
+	}
+}
+
+func TestNoCloudAndOSBootMetadataRoutes(t *testing.T) {
+	agent := New(AgentConfig{
+		AgentID:  "agent-1",
+		SiteID:   "site-1",
+		SiteSlug: "lab-a",
+	}, &recordingBus{}, Handlers{
+		DHCP:        dhcpprovider.NewBuiltin("br0.200", "10.16.20.10:67", nil),
+		DNS:         dnsprovider.NewBuiltin("10.16.20.10:53", nil),
+		TaskRunner:  stubTaskRunner{},
+		NetbootURL:  "http://10.16.20.10:8081",
+		MetadataURL: "http://10.16.20.10:8081",
+	})
+	agent.cache["m-ub"] = messaging.Assignment{
+		MachineID: "m-ub",
+		Machine: machine.Machine{
+			ID:       "m-ub",
+			Hostname: "ub-01",
+			Interfaces: []machine.Interface{
+				{Name: "eth0", MACAddress: "52:54:00:aa:bb:cc", PXEEnabled: true},
+			},
+		},
+		Image: &provisioning.Image{Ref: "ubuntu-24.04", OSFamily: provisioning.OSFamilyUbuntu},
+	}
+
+	userReq := httptest.NewRequest(http.MethodGet, "/machines/52-54-00-aa-bb-cc/autoinstall/user-data", nil)
+	userResp := httptest.NewRecorder()
+	agent.Handler().ServeHTTP(userResp, userReq)
+	if userResp.Code != http.StatusOK || !strings.Contains(userResp.Body.String(), "hostname: ub-01") {
+		t.Fatalf("expected 200 user-data, got %d %s", userResp.Code, userResp.Body.String())
+	}
+
+	metaReq := httptest.NewRequest(http.MethodGet, "/machines/m-ub/autoinstall/meta-data", nil)
+	metaResp := httptest.NewRecorder()
+	agent.Handler().ServeHTTP(metaResp, metaReq)
+	if metaResp.Code != http.StatusOK || !strings.Contains(metaResp.Body.String(), "instance-id: m-ub") {
+		t.Fatalf("expected 200 meta-data, got %d %s", metaResp.Code, metaResp.Body.String())
+	}
+
+	vendorReq := httptest.NewRequest(http.MethodGet, "/machines/m-ub/autoinstall/vendor-data", nil)
+	vendorResp := httptest.NewRecorder()
+	agent.Handler().ServeHTTP(vendorResp, vendorReq)
+	if vendorResp.Code != http.StatusOK || !strings.Contains(vendorResp.Body.String(), "#cloud-config") {
+		t.Fatalf("expected 200 vendor-data, got %d %s", vendorResp.Code, vendorResp.Body.String())
+	}
 }

@@ -252,23 +252,25 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 		})
 		r.Post("/v1/artifacts", func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
-				Ref     string `json:"ref"`
-				Name    string `json:"name"`
-				Backend string `json:"backend"`
-				BaseURL string `json:"baseUrl"`
-				Bucket  string `json:"bucket"`
-				Prefix  string `json:"prefix"`
+				Ref      string                     `json:"ref"`
+				Name     string                     `json:"name"`
+				Backend  string                     `json:"backend"`
+				BaseURL  string                     `json:"baseUrl"`
+				Bucket   string                     `json:"bucket"`
+				Prefix   string                     `json:"prefix"`
+				Upstream *provisioning.UpstreamSpec `json:"upstream"`
 			}
 			if !decodeJSON(w, r, &req) {
 				return
 			}
 			item, err := service.CreateArtifact(r.Context(), actorFromContext(r.Context()), controlplane.CreateArtifactInput{
-				Ref:     req.Ref,
-				Name:    req.Name,
-				Backend: provisioning.ArtifactBackend(req.Backend),
-				BaseURL: req.BaseURL,
-				Bucket:  req.Bucket,
-				Prefix:  req.Prefix,
+				Ref:      req.Ref,
+				Name:     req.Name,
+				Backend:  provisioning.ArtifactBackend(req.Backend),
+				BaseURL:  req.BaseURL,
+				Bucket:   req.Bucket,
+				Prefix:   req.Prefix,
+				Upstream: req.Upstream,
 			})
 			if err != nil {
 				writeControlPlaneError(w, err)
@@ -285,6 +287,33 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 			writeJSON(w, http.StatusOK, item)
 		})
 
+		r.Get("/v1/image-presets", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListImagePresets(r.Context(), actorFromContext(r.Context()), r.URL.Query().Get("osFamily"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+
+		r.Get("/v1/talos/versions", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListTalosVersions(r.Context(), actorFromContext(r.Context()))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+
+		r.Get("/v1/talos/extensions", func(w http.ResponseWriter, r *http.Request) {
+			items, err := service.ListTalosExtensions(r.Context(), actorFromContext(r.Context()), r.URL.Query().Get("version"))
+			if err != nil {
+				writeControlPlaneError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		})
+
 		r.Get("/v1/images", func(w http.ResponseWriter, r *http.Request) {
 			items, err := service.ListImages(r.Context(), actorFromContext(r.Context()))
 			if err != nil {
@@ -298,9 +327,12 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 				Ref          string `json:"ref"`
 				Name         string `json:"name"`
 				Architecture string `json:"architecture"`
+				OSFamily     string `json:"osFamily"`
 				ArtifactRef  string `json:"artifactRef"`
 				KernelPath   string `json:"kernelPath"`
 				InitrdPath   string `json:"initrdPath"`
+				Stage2Path   string `json:"stage2Path"`
+				KernelArgs   string `json:"kernelArgs"`
 			}
 			if !decodeJSON(w, r, &req) {
 				return
@@ -309,9 +341,12 @@ func NewServer(service *controlplane.Service, cfg Config) http.Handler {
 				Ref:          req.Ref,
 				Name:         req.Name,
 				Architecture: req.Architecture,
+				OSFamily:     provisioning.OSFamily(req.OSFamily),
 				ArtifactRef:  req.ArtifactRef,
 				KernelPath:   req.KernelPath,
 				InitrdPath:   req.InitrdPath,
+				Stage2Path:   req.Stage2Path,
+				KernelArgs:   req.KernelArgs,
 			})
 			if err != nil {
 				writeControlPlaneError(w, err)

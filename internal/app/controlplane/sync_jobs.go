@@ -28,7 +28,8 @@ func (s *Service) CreateSyncJob(ctx context.Context, actor Actor, input CreateSy
 	if err != nil {
 		return syncjob.Job{}, err
 	}
-	if _, err := s.repo.GetArtifactByRef(ctx, input.ArtifactRef); err != nil {
+	artifact, err := s.repo.GetArtifactByRef(ctx, input.ArtifactRef)
+	if err != nil {
 		return syncjob.Job{}, fmt.Errorf("unknown artifact %q", input.ArtifactRef)
 	}
 	agent, err := s.selectAgentForCapability(ctx, input.SiteID, "artifact-sync")
@@ -64,6 +65,7 @@ func (s *Service) CreateSyncJob(ctx context.Context, actor Actor, input CreateSy
 		AgentID:     agent.ID,
 		ArtifactRef: item.ArtifactRef,
 		Mode:        item.Mode,
+		Artifact:    &artifact,
 	}))
 	if err != nil {
 		return syncjob.Job{}, err

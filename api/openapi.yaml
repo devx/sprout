@@ -356,6 +356,80 @@ paths:
                 $ref: '#/components/schemas/Artifact'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/image-presets:
+    get:
+      tags: [Images]
+      summary: List curated OS image presets
+      operationId: listImagePresets
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: osFamily
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/OSFamily'
+      responses:
+        '200':
+          description: Image presets retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ImagePreset'
+                required: [items]
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /v1/talos/versions:
+    get:
+      tags: [Images]
+      summary: List available Talos versions from Talos Image Factory
+      operationId: listTalosVersions
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Talos versions retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: string
+                required: [items]
+  /v1/talos/extensions:
+    get:
+      tags: [Images]
+      summary: List official Talos system extensions for a version
+      operationId: listTalosExtensions
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: version
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Talos extensions retrieved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TalosExtension'
+                required: [items]
   /v1/images:
     get:
       tags: [Images]
@@ -1414,6 +1488,50 @@ components:
           additionalProperties:
             type: string
       required: [name, slug]
+    OSFamily:
+      type: string
+      enum: [talos, fedora, ubuntu, nixos]
+    UpstreamSpec:
+      type: object
+      properties:
+        osFamily:
+          $ref: '#/components/schemas/OSFamily'
+        version:
+          type: string
+        architecture:
+          type: string
+        baseUrl:
+          type: string
+        talosSchematic:
+          type: string
+        talosExtensions:
+          type: array
+          items:
+            type: string
+        talosExtraKernelArgs:
+          type: array
+          items:
+            type: string
+        nixosSource:
+          type: string
+          enum: [community, hydra]
+        includeStage2:
+          type: boolean
+      required: [osFamily, version]
+    TalosExtension:
+      type: object
+      properties:
+        name:
+          type: string
+        ref:
+          type: string
+        digest:
+          type: string
+        author:
+          type: string
+        description:
+          type: string
+      required: [name, ref]
     Artifact:
       type: object
       properties:
@@ -1432,6 +1550,8 @@ components:
           type: string
         prefix:
           type: string
+        upstream:
+          $ref: '#/components/schemas/UpstreamSpec'
       required: [id, ref, name, backend, baseUrl]
     CreateArtifactRequest:
       type: object
@@ -1449,6 +1569,8 @@ components:
           type: string
         prefix:
           type: string
+        upstream:
+          $ref: '#/components/schemas/UpstreamSpec'
       required: [ref, name, backend, baseUrl]
     Image:
       type: object
@@ -1461,11 +1583,17 @@ components:
           type: string
         architecture:
           type: string
+        osFamily:
+          $ref: '#/components/schemas/OSFamily'
         artifactRef:
           type: string
         kernelPath:
           type: string
         initrdPath:
+          type: string
+        stage2Path:
+          type: string
+        kernelArgs:
           type: string
       required: [id, ref, name, architecture, artifactRef, kernelPath, initrdPath]
     CreateImageRequest:
@@ -1477,13 +1605,45 @@ components:
           type: string
         architecture:
           type: string
+        osFamily:
+          $ref: '#/components/schemas/OSFamily'
         artifactRef:
           type: string
         kernelPath:
           type: string
         initrdPath:
           type: string
+        stage2Path:
+          type: string
+        kernelArgs:
+          type: string
       required: [ref, name, architecture, artifactRef, kernelPath, initrdPath]
+    ImagePreset:
+      type: object
+      properties:
+        id:
+          type: string
+        osFamily:
+          $ref: '#/components/schemas/OSFamily'
+        version:
+          type: string
+        architecture:
+          type: string
+        name:
+          type: string
+        defaultPrefix:
+          type: string
+        kernelPath:
+          type: string
+        initrdPath:
+          type: string
+        stage2Path:
+          type: string
+        recommendedCmdline:
+          type: string
+        upstream:
+          $ref: '#/components/schemas/UpstreamSpec'
+      required: [id, osFamily, version, architecture, name, defaultPrefix, kernelPath, initrdPath, recommendedCmdline, upstream]
     Profile:
       type: object
       properties:

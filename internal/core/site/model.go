@@ -38,7 +38,7 @@ type Agent struct {
 	Subject         string      `json:"subject"`
 	Status          AgentStatus `json:"status"`
 	Capabilities    []string    `json:"capabilities"`
-	LastHeartbeatAt time.Time   `json:"lastHeartbeatAt,omitempty"`
+	LastHeartbeatAt time.Time   `json:"lastHeartbeatAt,omitzero"`
 	CreatedAt       time.Time   `json:"createdAt"`
 	UpdatedAt       time.Time   `json:"updatedAt"`
 }

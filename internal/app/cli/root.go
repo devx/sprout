@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 
 	"github.com/opencenter/openCenter-sprout/internal/core/machine"
+	"github.com/opencenter/openCenter-sprout/internal/core/provisioning"
 	"github.com/spf13/cobra"
 )
 
@@ -33,6 +35,7 @@ func NewRootCommand(cfg Config) *cobra.Command {
 		newIPAllocationsCommand(cfg, client),
 		newAgentsCommand(cfg, client),
 		newArtifactsCommand(cfg, client),
+		newImagePresetsCommand(cfg, client),
 		newImagesCommand(cfg, client),
 		newProfilesCommand(cfg, client),
 		newMachinesCommand(cfg, client),
@@ -621,14 +624,38 @@ func newArtifactsCommand(cfg Config, client *http.Client) *cobra.Command {
 			baseURL, _ := cmd.Flags().GetString("base-url")
 			bucket, _ := cmd.Flags().GetString("bucket")
 			prefix, _ := cmd.Flags().GetString("prefix")
-			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/artifacts", map[string]string{
+			osFamily, _ := cmd.Flags().GetString("os-family")
+			upstreamVersion, _ := cmd.Flags().GetString("upstream-version")
+			upstreamArch, _ := cmd.Flags().GetString("upstream-arch")
+			upstreamBaseURL, _ := cmd.Flags().GetString("upstream-base-url")
+			talosSchematic, _ := cmd.Flags().GetString("talos-schematic")
+			talosExtensions, _ := cmd.Flags().GetStringSlice("talos-extension")
+			talosExtraKernelArgs, _ := cmd.Flags().GetStringSlice("talos-extra-kernel-arg")
+			nixosSource, _ := cmd.Flags().GetString("nixos-source")
+			includeStage2, _ := cmd.Flags().GetBool("include-stage2")
+
+			body := map[string]any{
 				"ref":     ref,
 				"name":    name,
 				"backend": backend,
 				"baseUrl": baseURL,
 				"bucket":  bucket,
 				"prefix":  prefix,
-			}, cmd.OutOrStdout())
+			}
+			if osFamily != "" {
+				body["upstream"] = map[string]any{
+					"osFamily":             osFamily,
+					"version":              upstreamVersion,
+					"architecture":         upstreamArch,
+					"baseUrl":              upstreamBaseURL,
+					"talosSchematic":       talosSchematic,
+					"talosExtensions":      talosExtensions,
+					"talosExtraKernelArgs": talosExtraKernelArgs,
+					"nixosSource":          nixosSource,
+					"includeStage2":        includeStage2,
+				}
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/artifacts", body, cmd.OutOrStdout())
 		},
 	}
 	create.Flags().String("ref", "", "artifact ref")
@@ -637,10 +664,38 @@ func newArtifactsCommand(cfg Config, client *http.Client) *cobra.Command {
 	create.Flags().String("base-url", "", "artifact base URL")
 	create.Flags().String("bucket", "", "artifact bucket for s3")
 	create.Flags().String("prefix", "", "artifact prefix")
+	create.Flags().String("os-family", "", "upstream OS family (talos, fedora, ubuntu, nixos)")
+	create.Flags().String("upstream-version", "", "upstream OS version or channel")
+	create.Flags().String("upstream-arch", "", "upstream architecture (x86_64, aarch64)")
+	create.Flags().String("upstream-base-url", "", "optional upstream mirror base URL override")
+	create.Flags().String("talos-schematic", "", "optional Talos Image Factory schematic ID or YAML")
+	create.Flags().StringSlice("talos-extension", nil, "Talos official extension name (repeatable)")
+	create.Flags().StringSlice("talos-extra-kernel-arg", nil, "Talos extra kernel arg (repeatable)")
+	create.Flags().String("nixos-source", "", "optional NixOS source (community or hydra)")
+	create.Flags().Bool("include-stage2", false, "also download stage2/ISO media for offline installs")
 	_ = create.MarkFlagRequired("ref")
 	_ = create.MarkFlagRequired("name")
 	_ = create.MarkFlagRequired("base-url")
 	cmd.AddCommand(list, get, create)
+	return cmd
+}
+
+func newImagePresetsCommand(cfg Config, client *http.Client) *cobra.Command {
+	cmd := &cobra.Command{Use: "image-presets"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List curated OS image presets",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			osFamily, _ := cmd.Flags().GetString("os-family")
+			path := "/v1/image-presets"
+			if osFamily != "" {
+				path += "?osFamily=" + url.QueryEscape(osFamily)
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodGet, path, nil, cmd.OutOrStdout())
+		},
+	}
+	list.Flags().String("os-family", "", "filter by OS family (talos, fedora, ubuntu, nixos)")
+	cmd.AddCommand(list)
 	return cmd
 }
 
@@ -668,30 +723,167 @@ func newImagesCommand(cfg Config, client *http.Client) *cobra.Command {
 			ref, _ := cmd.Flags().GetString("ref")
 			name, _ := cmd.Flags().GetString("name")
 			architecture, _ := cmd.Flags().GetString("architecture")
+			osFamily, _ := cmd.Flags().GetString("os-family")
 			artifactRef, _ := cmd.Flags().GetString("artifact-ref")
 			kernelPath, _ := cmd.Flags().GetString("kernel-path")
 			initrdPath, _ := cmd.Flags().GetString("initrd-path")
-			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/images", map[string]string{
+			stage2Path, _ := cmd.Flags().GetString("stage2-path")
+			kernelArgs, _ := cmd.Flags().GetString("kernel-args")
+			body := map[string]string{
 				"ref":          ref,
 				"name":         name,
 				"architecture": architecture,
 				"artifactRef":  artifactRef,
 				"kernelPath":   kernelPath,
 				"initrdPath":   initrdPath,
-			}, cmd.OutOrStdout())
+			}
+			if osFamily != "" {
+				body["osFamily"] = osFamily
+			}
+			if stage2Path != "" {
+				body["stage2Path"] = stage2Path
+			}
+			if kernelArgs != "" {
+				body["kernelArgs"] = kernelArgs
+			}
+			return requestJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/images", body, cmd.OutOrStdout())
 		},
 	}
 	create.Flags().String("ref", "", "image ref")
 	create.Flags().String("name", "", "image name")
 	create.Flags().String("architecture", "", "image architecture")
+	create.Flags().String("os-family", "", "OS family (talos, fedora, ubuntu, nixos)")
 	create.Flags().String("artifact-ref", "", "artifact ref")
 	create.Flags().String("kernel-path", "vmlinuz", "kernel path")
 	create.Flags().String("initrd-path", "initrd", "initrd path")
+	create.Flags().String("stage2-path", "", "optional stage2 or live ISO path")
+	create.Flags().String("kernel-args", "", "optional kernel command line arguments")
 	_ = create.MarkFlagRequired("ref")
 	_ = create.MarkFlagRequired("name")
 	_ = create.MarkFlagRequired("architecture")
 	_ = create.MarkFlagRequired("artifact-ref")
-	cmd.AddCommand(list, get, create)
+
+	importPreset := &cobra.Command{
+		Use:   "import-preset",
+		Short: "Create an artifact + image from a curated OS preset and optionally trigger site sync",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			presetID, _ := cmd.Flags().GetString("preset-id")
+			versionOverride, _ := cmd.Flags().GetString("version")
+			talosSchematic, _ := cmd.Flags().GetString("talos-schematic")
+			talosExtensions, _ := cmd.Flags().GetStringSlice("talos-extension")
+			artifactBaseURL, _ := cmd.Flags().GetString("artifact-base-url")
+			siteID, _ := cmd.Flags().GetString("site-id")
+			includeStage2, _ := cmd.Flags().GetBool("include-stage2")
+			triggerSync, _ := cmd.Flags().GetBool("sync")
+			if triggerSync && siteID == "" {
+				return fmt.Errorf("--site-id is required when --sync is set")
+			}
+
+			presetsResp, err := doJSON(cmd.Context(), client, cfg, http.MethodGet, "/v1/image-presets", nil)
+			if err != nil {
+				return err
+			}
+			var catalog struct {
+				Items []provisioning.ImagePreset `json:"items"`
+			}
+			if err := json.Unmarshal(presetsResp, &catalog); err != nil {
+				return fmt.Errorf("decode image presets: %w", err)
+			}
+			var selected *provisioning.ImagePreset
+			for i := range catalog.Items {
+				if catalog.Items[i].ID == presetID {
+					selected = &catalog.Items[i]
+					break
+				}
+			}
+			if selected == nil {
+				return fmt.Errorf("unknown preset %q", presetID)
+			}
+
+			upstream := selected.Upstream
+			upstream.IncludeStage2 = includeStage2
+			if versionOverride != "" {
+				upstream.Version = versionOverride
+			}
+			if talosSchematic != "" {
+				upstream.TalosSchematic = talosSchematic
+			}
+			if len(talosExtensions) > 0 {
+				upstream.TalosExtensions = talosExtensions
+			}
+			imageRef := selected.ID
+			prefix := selected.DefaultPrefix
+			if versionOverride != "" {
+				imageRef = fmt.Sprintf("%s-%s-%s", selected.OSFamily, versionOverride, selected.Architecture)
+				prefix = fmt.Sprintf("%s/%s/%s", selected.OSFamily, versionOverride, selected.Architecture)
+			}
+			artifactRef := imageRef + "-cache"
+			artifactRaw, err := doJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/artifacts", map[string]any{
+				"ref":      artifactRef,
+				"name":     selected.Name + " Cache",
+				"backend":  "filesystem",
+				"baseUrl":  artifactBaseURL,
+				"prefix":   prefix,
+				"upstream": upstream,
+			})
+			if err != nil {
+				return err
+			}
+
+			imgBody := map[string]any{
+				"ref":          imageRef,
+				"name":         selected.Name,
+				"architecture": selected.Architecture,
+				"osFamily":     selected.OSFamily,
+				"artifactRef":  artifactRef,
+				"kernelPath":   selected.KernelPath,
+				"initrdPath":   selected.InitrdPath,
+				"kernelArgs":   selected.RecommendedCmdline,
+			}
+			if includeStage2 && selected.Stage2Path != "" {
+				imgBody["stage2Path"] = selected.Stage2Path
+			}
+			imageRaw, err := doJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/images", imgBody)
+			if err != nil {
+				return err
+			}
+
+			summary := map[string]json.RawMessage{
+				"artifact": artifactRaw,
+				"image":    imageRaw,
+			}
+			if triggerSync {
+				syncRaw, err := doJSON(cmd.Context(), client, cfg, http.MethodPost, "/v1/sync-jobs", map[string]string{
+					"siteId":      siteID,
+					"artifactRef": artifactRef,
+					"mode":        "preseed",
+				})
+				if err != nil {
+					return err
+				}
+				summary["syncJob"] = syncRaw
+			}
+
+			out := cmd.OutOrStdout()
+			if out == nil {
+				out = os.Stdout
+			}
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			return enc.Encode(summary)
+		},
+	}
+	importPreset.Flags().String("preset-id", "", "preset id from `image-presets list`")
+	importPreset.Flags().String("version", "", "optional upstream version override")
+	importPreset.Flags().String("talos-schematic", "", "optional Talos Image Factory schematic ID or YAML")
+	importPreset.Flags().StringSlice("talos-extension", nil, "Talos official extension name (repeatable)")
+	importPreset.Flags().String("artifact-base-url", "http://localhost:8081/artifacts", "artifact base URL served by the site agent")
+	importPreset.Flags().String("site-id", "", "site ID to sync (required with --sync)")
+	importPreset.Flags().Bool("include-stage2", false, "include stage2/ISO media in upstream sync")
+	importPreset.Flags().Bool("sync", false, "immediately trigger a preseed sync job for --site-id")
+	_ = importPreset.MarkFlagRequired("preset-id")
+
+	cmd.AddCommand(list, get, create, importPreset)
 	return cmd
 }
 
@@ -973,37 +1165,9 @@ func requestJSON(ctx context.Context, client *http.Client, cfg Config, method, p
 	if output == nil {
 		output = os.Stdout
 	}
-
-	var body io.Reader
-	if payload != nil {
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return fmt.Errorf("marshal payload: %w", err)
-		}
-		body = bytes.NewReader(encoded)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, cfg.BaseURL+path, body)
+	responseBody, err := doJSON(ctx, client, cfg, method, path, payload)
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if cfg.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.Token)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("perform request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("read response: %w", err)
-	}
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("api returned %s: %s", resp.Status, string(responseBody))
+		return err
 	}
 
 	var formatted bytes.Buffer
@@ -1014,6 +1178,41 @@ func requestJSON(ctx context.Context, client *http.Client, cfg Config, method, p
 	}
 	_, _ = output.Write(responseBody)
 	return nil
+}
+
+func doJSON(ctx context.Context, client *http.Client, cfg Config, method, path string, payload any) ([]byte, error) {
+	var body io.Reader
+	if payload != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("marshal payload: %w", err)
+		}
+		body = bytes.NewReader(encoded)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, cfg.BaseURL+path, body)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if cfg.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("perform request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	responseBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read response: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("api returned %s: %s", resp.Status, string(responseBody))
+	}
+	return responseBody, nil
 }
 
 func labelsFromFlags(items []string) map[string]string {

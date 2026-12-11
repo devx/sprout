@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: sprout
       POSTGRES_PASSWORD: sprout
@@ -14,14 +14,14 @@ services:
       retries: 10
 
   nats:
-    image: nats:2.10-alpine
+    image: nats:2.15-alpine
     command: ["-js"]
     ports:
       - "4222:4222"
       - "8222:8222"
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.1
+    image: quay.io/keycloak/keycloak:26.8
     command: ["start-dev", "--http-port", "8082", "--import-realm"]
     environment:
       KEYCLOAK_ADMIN: admin

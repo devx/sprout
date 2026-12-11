@@ -1284,6 +1284,118 @@ func TestIntegrationJobRunImportsInventory(t *testing.T) {
 	}
 }
 
+func TestImagePresetsAndUpstreamArtifactEndpoints(t *testing.T) {
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-operators": auth.RoleOperator,
+		},
+	})
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"operator-token": {Subject: "operator-1", Groups: []string{"sprout-operators"}},
+			},
+		},
+	})
+
+	presetsReq := httptest.NewRequest(http.MethodGet, "/v1/image-presets?osFamily=ubuntu", nil)
+	presetsReq.Header.Set("Authorization", "Bearer operator-token")
+	presetsResp := httptest.NewRecorder()
+	handler.ServeHTTP(presetsResp, presetsReq)
+	if presetsResp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for image-presets, got %d: %s", presetsResp.Code, presetsResp.Body.String())
+	}
+	var presetsPayload struct {
+		Items []provisioning.ImagePreset `json:"items"`
+	}
+	if err := json.NewDecoder(presetsResp.Body).Decode(&presetsPayload); err != nil {
+		t.Fatalf("decode presets: %v", err)
+	}
+	if len(presetsPayload.Items) != 4 {
+		t.Fatalf("expected 4 ubuntu presets (24.04 & 26.04 x 2 arches), got %d", len(presetsPayload.Items))
+	}
+
+	artReq := httptest.NewRequest(http.MethodPost, "/v1/artifacts", bytes.NewBufferString(`{
+		"ref":"ubuntu-26.04-cache",
+		"name":"Ubuntu 26.04 Cache",
+		"backend":"filesystem",
+		"baseUrl":"http://localhost:8081/artifacts",
+		"prefix":"ubuntu/26.04/x86_64",
+		"upstream":{"osFamily":"ubuntu","version":"26.04","architecture":"x86_64","includeStage2":true}
+	}`))
+	artReq.Header.Set("Authorization", "Bearer operator-token")
+	artReq.Header.Set("Content-Type", "application/json")
+	artResp := httptest.NewRecorder()
+	handler.ServeHTTP(artResp, artReq)
+	if artResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating upstream artifact, got %d: %s", artResp.Code, artResp.Body.String())
+	}
+
+	imgReq := httptest.NewRequest(http.MethodPost, "/v1/images", bytes.NewBufferString(`{
+		"ref":"ubuntu-26.04-x86_64",
+		"name":"Ubuntu 26.04 LTS",
+		"architecture":"x86_64",
+		"osFamily":"ubuntu",
+		"artifactRef":"ubuntu-26.04-cache",
+		"kernelPath":"vmlinuz",
+		"initrdPath":"initrd",
+		"stage2Path":"live-server.iso"
+	}`))
+	imgReq.Header.Set("Authorization", "Bearer operator-token")
+	imgReq.Header.Set("Content-Type", "application/json")
+	imgResp := httptest.NewRecorder()
+	handler.ServeHTTP(imgResp, imgReq)
+	if imgResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating os-aware image, got %d: %s", imgResp.Code, imgResp.Body.String())
+	}
+}
+
+func TestTalosFactoryCatalogEndpoints(t *testing.T) {
+	factorySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/versions":
+			_, _ = w.Write([]byte(`["v1.13.13","v1.14.8"]`))
+		case "/version/v1.14.8/extensions/official":
+			_, _ = w.Write([]byte(`[{"name":"siderolabs/btrfs","ref":"ghcr.io/siderolabs/btrfs:v1.14.8","description":"btrfs tools"}]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer factorySrv.Close()
+
+	memStore := store.NewMemory()
+	svc := controlplane.NewService(memStore, controlplane.Config{
+		RoleMappings: map[string]auth.Role{
+			"sprout-operators": auth.RoleOperator,
+		},
+		TalosFactoryURL: factorySrv.URL,
+	})
+	handler := NewServer(svc, Config{
+		Verifier: fakeVerifier{
+			tokens: map[string]auth.Claims{
+				"operator-token": {Subject: "operator-1", Groups: []string{"sprout-operators"}},
+			},
+		},
+	})
+
+	verReq := httptest.NewRequest(http.MethodGet, "/v1/talos/versions", nil)
+	verReq.Header.Set("Authorization", "Bearer operator-token")
+	verResp := httptest.NewRecorder()
+	handler.ServeHTTP(verResp, verReq)
+	if verResp.Code != http.StatusOK || !bytes.Contains(verResp.Body.Bytes(), []byte("v1.14.8")) {
+		t.Fatalf("expected 200 with v1.14.8, got %d: %s", verResp.Code, verResp.Body.String())
+	}
+
+	extReq := httptest.NewRequest(http.MethodGet, "/v1/talos/extensions?version=v1.14.8", nil)
+	extReq.Header.Set("Authorization", "Bearer operator-token")
+	extResp := httptest.NewRecorder()
+	handler.ServeHTTP(extResp, extReq)
+	if extResp.Code != http.StatusOK || !bytes.Contains(extResp.Body.Bytes(), []byte("siderolabs/btrfs")) {
+		t.Fatalf("expected 200 with siderolabs/btrfs, got %d: %s", extResp.Code, extResp.Body.String())
+	}
+}
+
 type fakeVerifier struct {
 	tokens map[string]auth.Claims
 }

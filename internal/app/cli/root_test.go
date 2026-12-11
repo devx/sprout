@@ -313,3 +313,60 @@ func TestMachinesAllocateCommandRequestsEndpoint(t *testing.T) {
 		t.Fatalf("execute machines allocate command: %v", err)
 	}
 }
+
+func TestImagePresetsAndImportPresetCommands(t *testing.T) {
+	var seenArtifact, seenImage, seenSync bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/image-presets":
+			_, _ = w.Write([]byte(`{"items":[{"id":"ubuntu-24.04-x86_64","osFamily":"ubuntu","version":"24.04","architecture":"x86_64","name":"Ubuntu 24.04 LTS (x86_64)","defaultPrefix":"ubuntu/24.04/x86_64","kernelPath":"vmlinuz","initrdPath":"initrd","stage2Path":"live-server.iso","recommendedCmdline":"ip=dhcp autoinstall","upstream":{"osFamily":"ubuntu","version":"24.04","architecture":"x86_64"}}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/artifacts":
+			seenArtifact = true
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode artifact body: %v", err)
+			}
+			upstream, ok := body["upstream"].(map[string]any)
+			if !ok || upstream["osFamily"] != "ubuntu" || upstream["includeStage2"] != true {
+				t.Fatalf("unexpected upstream payload: %#v", body["upstream"])
+			}
+			_, _ = w.Write([]byte(`{"id":"art-1","ref":"ubuntu-24.04-x86_64-cache"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/images":
+			seenImage = true
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode image body: %v", err)
+			}
+			if body["osFamily"] != "ubuntu" || body["stage2Path"] != "live-server.iso" {
+				t.Fatalf("unexpected image body: %#v", body)
+			}
+			_, _ = w.Write([]byte(`{"id":"img-1","ref":"ubuntu-24.04-x86_64"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sync-jobs":
+			seenSync = true
+			_, _ = w.Write([]byte(`{"id":"job-1","status":"pending"}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+		}
+	}))
+	defer server.Close()
+
+	listCmd := NewRootCommand(Config{BaseURL: server.URL, Token: "token-1"})
+	var listOut bytes.Buffer
+	listCmd.SetOut(&listOut)
+	listCmd.SetArgs([]string{"image-presets", "list", "--os-family", "ubuntu"})
+	if err := listCmd.Execute(); err != nil {
+		t.Fatalf("execute image-presets list: %v", err)
+	}
+
+	importCmd := NewRootCommand(Config{BaseURL: server.URL, Token: "token-1"})
+	var importOut bytes.Buffer
+	importCmd.SetOut(&importOut)
+	importCmd.SetArgs([]string{"images", "import-preset", "--preset-id", "ubuntu-24.04-x86_64", "--site-id", "site-1", "--include-stage2", "--sync"})
+	if err := importCmd.Execute(); err != nil {
+		t.Fatalf("execute images import-preset: %v", err)
+	}
+	if !seenArtifact || !seenImage || !seenSync {
+		t.Fatalf("expected artifact, image, and sync requests; got artifact=%t image=%t sync=%t", seenArtifact, seenImage, seenSync)
+	}
+}
